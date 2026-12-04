@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Security
 
 /// Local loopback proxy so the web view's pages, images, and GraphQL calls
 /// all reach Stash with the saved API key. WKWebView can only attach a header
@@ -77,9 +78,11 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         return config
     }
 
-    /// System trust only. The certificate setting extends this later.
-    func acceptsServerTrust(host: String, systemTrusted: Bool) -> Bool {
-        systemTrusted
+    /// A failed system check is accepted only for the saved server, and only when that setting is on.
+    func acceptsServerTrust(host: String, port: Int, systemTrusted: Bool) -> Bool {
+        if systemTrusted { return true }
+        guard StashSettings.trustServerCertificate, let server = currentConfig().server else { return false }
+        return StashTrust.matches(host: host, port: port, server: server)
     }
 
     private func ensureStarted() throws -> UInt16 {
@@ -244,9 +247,23 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         upstream.start(queue: queue)
     }
 
-    /// TLS setup for the raw socket used by live updates. Certificate trust stays with the system here.
+    /// Live-update sockets use the system trust unless the saved server is explicitly allowed.
     func upstreamParameters(server: URL) -> NWParameters {
-        server.scheme?.lowercased() == "https" ? .tls : .tcp
+        guard server.scheme?.lowercased() == "https" else { return .tcp }
+        guard StashSettings.trustServerCertificate, let host = server.host else { return .tls }
+        let tls = NWProtocolTLS.Options()
+        let verifyQueue = queue
+        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { [weak self] _, trust, complete in
+            let trustRef = sec_trust_copy_ref(trust).takeRetainedValue()
+            var error: CFError?
+            let systemOK = SecTrustEvaluateWithError(trustRef, &error)
+            let allowed = self?.acceptsServerTrust(host: host, port: server.port ?? 443, systemTrusted: systemOK) ?? systemOK
+            complete(allowed)
+        }, verifyQueue)
+        host.withCString {
+            sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, $0)
+        }
+        return NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
     }
 
     private func webSocketHandshake(method: String, target: String, headers: [(String, String)], server: URL) -> Data {
@@ -403,6 +420,19 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
 
     func urlSession(
         _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        StashTrust.decide(
+            challenge: challenge,
+            server: currentConfig().server,
+            allowUntrusted: StashSettings.trustServerCertificate,
+            completion: completionHandler
+        )
+    }
+
+    func urlSession(
+        _ session: URLSession,
         task: URLSessionTask,
         willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest,
@@ -472,6 +502,57 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         let pieces = URLComponents(url: resolved, resolvingAgainstBaseURL: false)
         let path = pieces?.percentEncodedPath ?? resolved.path
         return makeLocalURL(port: port, path: path, query: pieces?.percentEncodedQuery)?.absoluteString ?? value
+    }
+}
+
+enum StashTrust {
+    static func matches(host: String, port: Int, server: URL) -> Bool {
+        guard let serverHost = server.host, host.caseInsensitiveCompare(serverHost) == .orderedSame else { return false }
+        let expectedPort = server.port ?? (server.scheme?.lowercased() == "https" ? 443 : 80)
+        return port == expectedPort
+    }
+
+    static func decide(
+        challenge: URLAuthenticationChallenge,
+        server: URL?,
+        allowUntrusted: Bool,
+        completion: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust else {
+            completion(.performDefaultHandling, nil)
+            return
+        }
+        var error: CFError?
+        let systemOK = SecTrustEvaluateWithError(trust, &error)
+        if systemOK || !allowUntrusted || server == nil {
+            completion(.performDefaultHandling, nil)
+            return
+        }
+        let space = challenge.protectionSpace
+        if let server, matches(host: space.host, port: space.port, server: server) {
+            completion(.useCredential, URLCredential(trust: trust))
+        } else {
+            completion(.performDefaultHandling, nil)
+        }
+    }
+}
+
+final class StashTrustDelegate: NSObject, URLSessionDelegate {
+    let server: URL
+    let allowUntrusted: Bool
+
+    init(server: URL, allowUntrusted: Bool) {
+        self.server = server
+        self.allowUntrusted = allowUntrusted
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        StashTrust.decide(challenge: challenge, server: server, allowUntrusted: allowUntrusted, completion: completionHandler)
     }
 }
 

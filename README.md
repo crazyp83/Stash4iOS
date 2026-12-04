@@ -18,6 +18,8 @@ A Stash server on a home network is often plain HTTP. The app allows that, and i
 
 The API key is optional. When you save one, the app adds it to every request the page makes, including images and Stash's own data calls. Leave it empty to sign in on the page instead. The key stays on this device and is not put in the page address.
 
+If that server uses a self-signed or private certificate, turn on **Trust this server's certificate**. The switch applies only to the address you save, and the screen explains the risk. Leave it off when the server has a normal public certificate. Test Connection uses the switch as it is set, before you save.
+
 Appearance is saved on this device and applied again the next time the app opens.
 
 Test Connection asks the server for its Stash version. It does not save anything.

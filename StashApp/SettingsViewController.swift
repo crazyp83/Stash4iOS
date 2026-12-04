@@ -12,9 +12,12 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
     private let apiKeyTextField = UITextField()
     private let revealKeyButton = UIButton(type: .system)
     private let appearanceSegmentedControl = UISegmentedControl(items: ["System", "Light", "Dark"])
+    private let trustSwitch = UISwitch()
     private let testButton = UIButton(type: .system)
     private var connectionTask: URLSessionDataTask?
     private var connectionGeneration = 0
+    private var trustDelegate: StashTrustDelegate?
+    private var trustSession: URLSession?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -84,6 +87,25 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         footnote.numberOfLines = 0
         footnote.adjustsFontForContentSizeCategory = true
 
+        let trustTitle = UILabel()
+        trustTitle.text = "Trust this server's certificate"
+        trustTitle.font = .preferredFont(forTextStyle: .body)
+        trustTitle.numberOfLines = 0
+        trustTitle.adjustsFontForContentSizeCategory = true
+        trustSwitch.accessibilityLabel = "Trust this server's certificate"
+        let trustRow = UIStackView(arrangedSubviews: [trustTitle, trustSwitch])
+        trustRow.axis = .horizontal
+        trustRow.alignment = .center
+        trustRow.spacing = 12
+        trustTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        let trustWarning = UILabel()
+        trustWarning.text = "Only for the server address above. Turn this on when that server uses a self-signed or private certificate you expect. It does not trust any other server. Leave it off for a normal public certificate."
+        trustWarning.font = .preferredFont(forTextStyle: .footnote)
+        trustWarning.textColor = .systemOrange
+        trustWarning.numberOfLines = 0
+        trustWarning.adjustsFontForContentSizeCategory = true
+
         let serverGroup = labeledField(title: "Server", field: urlTextField)
         let keyGroup = labeledField(title: "API key", field: apiKeyTextField)
         let appearanceGroup = labeledField(title: "Appearance", field: appearanceSegmentedControl)
@@ -92,12 +114,15 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
             serverGroup,
             keyGroup,
             footnote,
+            trustRow,
+            trustWarning,
             appearanceGroup,
             testButton
         ])
         stack.axis = .vertical
         stack.spacing = 20
         stack.setCustomSpacing(8, after: keyGroup)
+        stack.setCustomSpacing(8, after: trustRow)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -144,6 +169,7 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
             urlTextField.text = "https://"
         }
         apiKeyTextField.text = StashSettings.apiKey
+        trustSwitch.isOn = StashSettings.trustServerCertificate
         appearanceSegmentedControl.selectedSegmentIndex = AppAppearance.saved.rawValue
     }
 
@@ -196,7 +222,11 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
             return
         }
 
-        connectionTask = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+        let delegate = StashTrustDelegate(server: serverURL, allowUntrusted: trustSwitch.isOn)
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        trustDelegate = delegate
+        trustSession = session
+        connectionTask = session.dataTask(with: request) { [weak self] data, response, error in
             DispatchQueue.main.async {
                 guard let self, self.connectionGeneration == generation else { return }
                 if let error = error as NSError?, error.domain == NSURLErrorDomain, error.code == NSURLErrorCancelled {
@@ -277,6 +307,7 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
 
         let apiKey = apiKeyTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let savedURL = urlTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? url.absoluteString
+        StashSettings.trustServerCertificate = trustSwitch.isOn
         delegate?.settingsDidSave(serverURL: savedURL, apiKey: apiKey)
         dismiss(animated: true)
     }

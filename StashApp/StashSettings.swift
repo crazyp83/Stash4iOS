@@ -5,6 +5,7 @@ import Foundation
 enum StashSettings {
     static let serverURLKey = "serverURL"
     static let apiKeyKey = "apiKey"
+    static let trustServerCertificateKey = "trustServerCertificate"
 
     static var serverURL: String? {
         get { trimmedValue(forKey: serverURLKey) }
@@ -14,6 +15,12 @@ enum StashSettings {
     static var apiKey: String? {
         get { trimmedValue(forKey: apiKeyKey) }
         set { setTrimmed(newValue, forKey: apiKeyKey) }
+    }
+
+    /// Off unless the owner turns it on. Missing values stay off, so older installs keep normal certificate checks.
+    static var trustServerCertificate: Bool {
+        get { UserDefaults.standard.bool(forKey: trustServerCertificateKey) }
+        set { UserDefaults.standard.set(newValue, forKey: trustServerCertificateKey) }
     }
 
     /// An http or https address with a host, or nil when the text cannot be loaded.
