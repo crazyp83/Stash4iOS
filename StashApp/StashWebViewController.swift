@@ -85,18 +85,21 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     }
 
     private func loadStashServer(_ urlString: String) {
-        guard let url = StashSettings.validatedServerURL(from: urlString) else {
+        guard let serverURL = StashSettings.validatedServerURL(from: urlString) else {
             endRefreshing()
             showWelcomeScreen()
             showError("That server address isn't valid. Use an http or https address.")
             return
         }
 
-        var request = URLRequest(url: url)
-        if let apiKey = currentAPIKey, !apiKey.isEmpty {
-            request.setValue(apiKey, forHTTPHeaderField: "ApiKey")
+        StashProxy.shared.update(server: serverURL, apiKey: currentAPIKey)
+        do {
+            let localURL = try StashProxy.shared.localPageURL(for: serverURL)
+            webView.load(URLRequest(url: localURL))
+        } catch {
+            endRefreshing()
+            showError(error.localizedDescription)
         }
-        webView.load(request)
     }
 
     private func showWelcomeScreen() {
@@ -113,11 +116,10 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
 
     @objc private func refreshWebView() {
         if let url = webView.url, url.scheme == "http" || url.scheme == "https" {
-            var request = URLRequest(url: url)
-            if let apiKey = currentAPIKey, !apiKey.isEmpty {
-                request.setValue(apiKey, forHTTPHeaderField: "ApiKey")
+            if let serverURL = StashSettings.validatedServerURL(from: currentServerURL ?? "") {
+                StashProxy.shared.update(server: serverURL, apiKey: currentAPIKey)
             }
-            webView.load(request)
+            webView.reload()
             return
         }
 

@@ -16,7 +16,7 @@ The address needs `http://` or `https://`. For example, `http://192.168.1.10:999
 
 A Stash server on a home network is often plain HTTP. The app allows that, and iOS asks permission before it uses the local network.
 
-The API key is optional. It is sent with the page request. Stash's page then makes its own requests, so if the server has a password you may still need to sign in once inside the page.
+The API key is optional. When you save one, the app adds it to every request the page makes, including images and Stash's own data calls. Leave it empty to sign in on the page instead. The key stays on this device and is not put in the page address.
 
 Appearance is saved on this device and applied again the next time the app opens.
 
@@ -43,5 +43,6 @@ The home-screen icon is the image set in `StashApp/Assets.xcassets`.
 ## Project layout
 
 - `StashApp/StashWebViewController.swift` shows the server.
+- `StashApp/StashProxy.swift` adds the saved API key to every request from the page.
 - `StashApp/SettingsViewController.swift` edits the server, API key, and appearance.
 - `project.yml` is the XcodeGen spec. The Xcode project is generated and is not checked in.

@@ -78,7 +78,7 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         testButton.addTarget(self, action: #selector(testConnection), for: .touchUpInside)
 
         let footnote = UILabel()
-        footnote.text = "Optional. Sent with the page request. If Stash uses a password, you may still need to sign in on the page."
+        footnote.text = "Optional. Sent on every page, image, and data request to this server. Leave it empty to sign in on the page instead."
         footnote.font = .preferredFont(forTextStyle: .footnote)
         footnote.textColor = .secondaryLabel
         footnote.numberOfLines = 0
