@@ -6,7 +6,7 @@ Stash4iOS is a small iPhone and iPad app that shows your [Stash](https://github.
 
 - On first launch, a welcome page asks you to set a server address.
 - The gear at the top right opens settings for the server URL, an optional API key, and appearance (System, Light, or Dark).
-- Pull down to refresh the page you are on.
+- Pull down from the top of the page to refresh, including when Stash scrolls inside the page. A "Refreshing" label appears while it reloads.
 - Swipe in from the edge to go back and forward.
 - The page runs edge to edge, including under the Dynamic Island.
 

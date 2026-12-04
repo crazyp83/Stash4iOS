@@ -4,9 +4,12 @@ import WebKit
 final class StashWebViewController: UIViewController, WKNavigationDelegate, SettingsDelegate, WKScriptMessageHandler {
     private var webView: WKWebView!
     private let settingsButton = UIButton(type: .system)
+    private let refreshBanner = UILabel()
     private var currentServerURL: String?
     private var currentAPIKey: String?
+    private var isRefreshing = false
     private static let settingsHandlerName = "settings"
+    private static let pullHandlerName = "pullRefresh"
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -17,14 +20,19 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     }
 
     deinit {
-        webView?.configuration.userContentController.removeScriptMessageHandler(forName: Self.settingsHandlerName)
+        let controller = webView?.configuration.userContentController
+        controller?.removeScriptMessageHandler(forName: Self.settingsHandlerName)
+        controller?.removeScriptMessageHandler(forName: Self.pullHandlerName)
     }
 
     private func setupWebView() {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.userContentController.add(WeakScriptMessageHandler(target: self), name: Self.settingsHandlerName)
+        let controller = config.userContentController
+        controller.addUserScript(WKUserScript(source: Self.pullScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        controller.add(WeakScriptMessageHandler(target: self), name: Self.settingsHandlerName)
+        controller.add(WeakScriptMessageHandler(target: self), name: Self.pullHandlerName)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
@@ -48,6 +56,26 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         refreshControl.addTarget(self, action: #selector(refreshWebView), for: .valueChanged)
         webView.scrollView.refreshControl = refreshControl
         self.webView = webView
+        setupRefreshBanner()
+    }
+
+    private func setupRefreshBanner() {
+        refreshBanner.text = "Refreshing"
+        refreshBanner.font = .preferredFont(forTextStyle: .subheadline)
+        refreshBanner.textAlignment = .center
+        refreshBanner.textColor = .label
+        refreshBanner.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.94)
+        refreshBanner.layer.cornerRadius = 14
+        refreshBanner.layer.masksToBounds = true
+        refreshBanner.isHidden = true
+        refreshBanner.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(refreshBanner)
+        NSLayoutConstraint.activate([
+            refreshBanner.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8),
+            refreshBanner.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            refreshBanner.widthAnchor.constraint(equalToConstant: 120),
+            refreshBanner.heightAnchor.constraint(equalToConstant: 28)
+        ])
     }
 
     private func setupSettingsButton() {
@@ -115,6 +143,11 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     }
 
     @objc private func refreshWebView() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        refreshBanner.isHidden = false
+        view.bringSubviewToFront(refreshBanner)
+        view.bringSubviewToFront(settingsButton)
         if let url = webView.url, url.scheme == "http" || url.scheme == "https" {
             if let serverURL = StashSettings.validatedServerURL(from: currentServerURL ?? "") {
                 StashProxy.shared.update(server: serverURL, apiKey: currentAPIKey)
@@ -132,6 +165,8 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     }
 
     private func endRefreshing() {
+        isRefreshing = false
+        refreshBanner.isHidden = true
         webView.scrollView.refreshControl?.endRefreshing()
     }
 
@@ -175,6 +210,10 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if message.name == Self.pullHandlerName {
+            refreshWebView()
+            return
+        }
         guard message.name == Self.settingsHandlerName else { return }
         openSettings()
     }
@@ -194,6 +233,51 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         guard !Self.isBenignNavigationError(error) else { return }
         showError(error.localizedDescription)
     }
+
+    private static let pullScript = """
+    (function() {
+      if (window.__stashPullToRefresh) return;
+      window.__stashPullToRefresh = true;
+      var startY = 0;
+      var tracking = false;
+      var triggered = false;
+      function atTop(node) {
+        var current = node;
+        while (current && current !== document.body && current !== document.documentElement) {
+          if (current.scrollHeight > current.clientHeight + 2) {
+            var overflow = window.getComputedStyle(current).overflowY;
+            if ((overflow === "auto" || overflow === "scroll" || overflow === "overlay") && current.scrollTop > 2) {
+              return false;
+            }
+          }
+          current = current.parentElement;
+        }
+        var root = document.scrollingElement || document.documentElement;
+        return !root || root.scrollTop <= 2;
+      }
+      document.addEventListener("touchstart", function(event) {
+        if (!event.touches || event.touches.length !== 1) { tracking = false; return; }
+        var target = event.target;
+        if (target && target.closest && target.closest("input, textarea, select, [contenteditable='true']")) {
+          tracking = false;
+          return;
+        }
+        startY = event.touches[0].clientY;
+        triggered = false;
+        tracking = atTop(target);
+      }, {passive: true, capture: true});
+      document.addEventListener("touchmove", function(event) {
+        if (!tracking || triggered || !event.touches || event.touches.length !== 1) return;
+        if (event.touches[0].clientY - startY > 90) {
+          triggered = true;
+          tracking = false;
+          try { window.webkit.messageHandlers.pullRefresh.postMessage("refresh"); } catch (e) {}
+        }
+      }, {passive: true, capture: true});
+      document.addEventListener("touchend", function() { tracking = false; }, {passive: true, capture: true});
+      document.addEventListener("touchcancel", function() { tracking = false; }, {passive: true, capture: true});
+    })();
+    """
 
     private static let welcomeHTML = """
     <!DOCTYPE html>
