@@ -1,7 +1,13 @@
 import UIKit
 import WebKit
 
-final class StashWebViewController: UIViewController, WKNavigationDelegate, SettingsDelegate, WKScriptMessageHandler {
+private enum StashScreen {
+    case web
+    case scenes
+    case performers
+}
+
+final class StashWebViewController: UIViewController, WKNavigationDelegate, SettingsDelegate, WKScriptMessageHandler, StashBrowsing {
     private var webView: WKWebView!
     private let settingsButton = UIButton(type: .system)
     private let refreshBanner = UILabel()
@@ -10,6 +16,8 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     private var isRefreshing = false
     private var isDraggingGear = false
     private var lastRecover = Date.distantPast
+    private var libraryController: StashLibraryViewController?
+    private var screen: StashScreen = .web
     private var gearCenterX: NSLayoutConstraint?
     private var gearCenterY: NSLayoutConstraint?
     private static let settingsHandlerName = "settings"
@@ -126,6 +134,15 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
 
     private func gearMenu() -> UIMenu {
         UIMenu(title: "", children: [
+            UIAction(title: "Web", image: UIImage(systemName: "globe"), state: screen == .web ? .on : .off) { [weak self] _ in
+                self?.showWeb()
+            },
+            UIAction(title: "Scenes", image: UIImage(systemName: "film"), state: screen == .scenes ? .on : .off) { [weak self] _ in
+                self?.showScenes()
+            },
+            UIAction(title: "Performers", image: UIImage(systemName: "person.2"), state: screen == .performers ? .on : .off) { [weak self] _ in
+                self?.showPerformers()
+            },
             UIAction(title: "Hide button", image: UIImage(systemName: "eye.slash")) { [weak self] _ in
                 self?.hideGear()
             }
@@ -206,7 +223,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         UserDefaults.standard.set(true, forKey: Self.gearHideExplainedKey)
         showMessage(
             "Settings button hidden",
-            "Touch and hold with two fingers anywhere to open Settings and show the button again. With VoiceOver, a two-finger double tap does the same."
+            "Touch and hold with two fingers anywhere to open Web, Scenes, Performers, or Settings. With VoiceOver, a two-finger double tap does the same."
         )
     }
 
@@ -214,7 +231,88 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         guard gesture.state == .began else { return }
         guard Date().timeIntervalSince(lastRecover) > 1 else { return }
         lastRecover = Date()
-        revealGear(openSettingsAfter: true)
+        presentSwitcher()
+    }
+
+    private func presentSwitcher() {
+        let sheet = UIAlertController(title: "Stash", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Web", style: .default) { [weak self] _ in self?.showWeb() })
+        sheet.addAction(UIAlertAction(title: "Scenes", style: .default) { [weak self] _ in self?.showScenes() })
+        sheet.addAction(UIAlertAction(title: "Performers", style: .default) { [weak self] _ in self?.showPerformers() })
+        sheet.addAction(UIAlertAction(title: "Settings", style: .default) { [weak self] _ in
+            self?.revealGear(openSettingsAfter: true)
+        })
+        let hidden = settingsButton.isHidden
+        sheet.addAction(UIAlertAction(title: hidden ? "Show button" : "Hide button", style: .default) { [weak self] _ in
+            if hidden { self?.revealGear(openSettingsAfter: false) } else { self?.hideGear() }
+        })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        if let popover = sheet.popoverPresentationController {
+            popover.sourceView = view
+            popover.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        }
+        guard presentedViewController == nil else { return }
+        present(sheet, animated: true)
+    }
+
+    func showWeb() {
+        screen = .web
+        libraryController?.view.isHidden = true
+        webView.isHidden = false
+        settingsButton.menu = gearMenu()
+        view.bringSubviewToFront(refreshBanner)
+        view.bringSubviewToFront(settingsButton)
+    }
+
+    func showScenes() {
+        showLibrary(.scenes)
+    }
+
+    func showPerformers() {
+        showLibrary(.performers)
+    }
+
+    func openStashPath(_ path: String) {
+        showWeb()
+        guard let server = StashSettings.validatedServerURL(from: currentServerURL ?? "") else {
+            showError("Set a server in Settings first.")
+            return
+        }
+        StashProxy.shared.update(server: server, apiKey: currentAPIKey)
+        do {
+            let local = try StashProxy.shared.localPageURL(for: server, path: path)
+            webView.load(URLRequest(url: local))
+        } catch {
+            showError(error.localizedDescription)
+        }
+    }
+
+    private func showLibrary(_ kind: StashLibraryKind) {
+        screen = kind == .scenes ? .scenes : .performers
+        if libraryController?.kind != kind {
+            libraryController?.willMove(toParent: nil)
+            libraryController?.view.removeFromSuperview()
+            libraryController?.removeFromParent()
+            let controller = StashLibraryViewController(kind: kind)
+            controller.browsing = self
+            addChild(controller)
+            controller.view.translatesAutoresizingMaskIntoConstraints = false
+            view.insertSubview(controller.view, belowSubview: settingsButton)
+            NSLayoutConstraint.activate([
+                controller.view.topAnchor.constraint(equalTo: view.topAnchor),
+                controller.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                controller.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                controller.view.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+            controller.didMove(toParent: self)
+            installRecoverGesture(on: controller.view)
+            libraryController = controller
+        }
+        libraryController?.view.isHidden = false
+        libraryController?.prepareForDisplay()
+        webView.isHidden = true
+        settingsButton.menu = gearMenu()
+        view.bringSubviewToFront(settingsButton)
     }
 
     private func revealGear(openSettingsAfter: Bool) {
@@ -227,7 +325,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     }
 
     override func accessibilityPerformMagicTap() -> Bool {
-        revealGear(openSettingsAfter: true)
+        presentSwitcher()
         return true
     }
 

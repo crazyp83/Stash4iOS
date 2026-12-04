@@ -5,7 +5,8 @@ Stash4iOS is a small iPhone and iPad app that shows your [Stash](https://github.
 ## What it does
 
 - On first launch, a welcome page asks you to set a server address.
-- The gear opens settings for the server URL, an optional API key, appearance, and the certificate switch. Drag it to another spot. Touch and hold it to hide it. Touch and hold with two fingers anywhere to open Settings again. The spot and whether it is hidden are remembered.
+- The gear opens settings for the server URL, an optional API key, appearance, and the certificate switch. Drag it to another spot. Touch and hold it to switch between Web, Scenes, and Performers, or to hide it. Touch and hold with two fingers anywhere for the same choices. The spot and whether it is hidden are remembered.
+- Scenes and Performers are lists from your server, with search and pictures. Tap one for details, then Open in Stash to see it in the full-screen page. Web stays the main view.
 - Pull down from the top of the page to refresh, including when Stash scrolls inside the page. A "Refreshing" label appears while it reloads.
 - Swipe in from the edge to go back and forward.
 - The page runs edge to edge, including under the Dynamic Island.
@@ -46,5 +47,6 @@ The home-screen icon is the image set in `StashApp/Assets.xcassets`.
 
 - `StashApp/StashWebViewController.swift` shows the server.
 - `StashApp/StashProxy.swift` adds the saved API key to every request from the page.
+- `StashApp/StashLibraryViewController.swift` lists scenes and performers.
 - `StashApp/SettingsViewController.swift` edits the server, API key, and appearance.
 - `project.yml` is the XcodeGen spec. The Xcode project is generated and is not checked in.

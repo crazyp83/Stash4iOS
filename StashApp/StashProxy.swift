@@ -65,8 +65,16 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
     }
 
     func localPageURL(for server: URL) throws -> URL {
+        try localPageURL(for: server, path: server.path, query: queryString(of: server))
+    }
+
+    func localPageURL(for server: URL, path: String) throws -> URL {
+        try localPageURL(for: server, path: path, query: nil)
+    }
+
+    private func localPageURL(for server: URL, path: String, query: String?) throws -> URL {
         let port = try ensureStarted()
-        guard let url = makeLocalURL(port: port, path: server.path, query: queryString(of: server)) else {
+        guard let url = makeLocalURL(port: port, path: path, query: query) else {
             throw ProxyError.failedToStart
         }
         return url
