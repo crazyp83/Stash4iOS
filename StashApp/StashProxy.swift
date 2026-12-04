@@ -40,7 +40,7 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         }
     }
 
-    private let queue = DispatchQueue(label: "org.doylerules.stash.proxy")
+    private let queue = DispatchQueue(label: "stash.local-proxy")
     private let lock = NSLock()
     private var config = Config()
     private var listener: NWListener?

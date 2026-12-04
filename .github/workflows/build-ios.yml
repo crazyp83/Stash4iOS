@@ -3,9 +3,16 @@ name: Build Stash4iOS
 on:
   push:
     branches: [ main ]
+    paths-ignore:
+      - "docs/**"
   pull_request:
     branches: [ main ]
+    paths-ignore:
+      - "docs/**"
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -38,3 +45,66 @@ jobs:
       with:
         name: StashApp.ipa
         path: StashApp.ipa
+
+    - name: Read app version
+      id: version
+      run: |
+        VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' StashApp/Info.plist)
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        echo "ipa_size=$(stat -f%z StashApp.ipa)" >> "$GITHUB_OUTPUT"
+
+    - name: Publish unsigned IPA as a GitHub Release
+      if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        VERSION: ${{ steps.version.outputs.version }}
+        IPA_SIZE: ${{ steps.version.outputs.ipa_size }}
+      run: |
+        set -euo pipefail
+        TAG="ios-${VERSION}"
+        NOTES=$(cat <<EOF
+        Unsigned iOS build of Stash ${VERSION}.
+
+        Import StashApp.ipa into eSign and sign it with your own certificate before installing it.
+
+        Bundle ID: org.doylerules.stash
+        eSign source: https://raw.githubusercontent.com/crazyp83/Stash4iOS/main/docs/esign.json
+        EOF
+        )
+        if gh release view "$TAG" >/dev/null 2>&1; then
+          gh release delete "$TAG" --yes --cleanup-tag
+        fi
+        gh release create "$TAG" StashApp.ipa \
+          --title "Stash ${VERSION}" \
+          --notes "$NOTES" \
+          --target "$GITHUB_SHA"
+
+        python3 - << 'PY'
+        import json, os
+        from datetime import date
+        path = "docs/esign.json"
+        with open(path) as handle:
+            data = json.load(handle)
+        version = os.environ["VERSION"]
+        app = data["apps"][0]
+        app["version"] = version
+        app["versionDate"] = date.today().isoformat()
+        app["size"] = int(os.environ["IPA_SIZE"])
+        app["downloadURL"] = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/ios-{version}/StashApp.ipa"
+        app["versionDescription"] = f"Build {os.environ['GITHUB_RUN_NUMBER']}. Sign this IPA in eSign with your own certificate, then install it."
+        with open(path, "w") as handle:
+            json.dump(data, handle, indent=2)
+            handle.write("\n")
+        PY
+
+        if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/esign.json
+          if git diff --cached --quiet; then
+            echo "eSign source already matches this build"
+          else
+            git commit -m "Update eSign source for Stash ${VERSION} [skip ci]"
+            git push origin HEAD:main
+          fi
+        fi

@@ -193,7 +193,7 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         guard let serverURL = StashSettings.validatedServerURL(from: urlTextField.text ?? "") else {
             showAlert(
                 "Check the address",
-                "Enter a full server address, like https://stash.example.com or http://192.168.1.10:9999."
+                "Enter a full server address, like https://stash.example.com or http://your-server:9999."
             )
             return
         }
@@ -300,7 +300,7 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         guard let url = StashSettings.validatedServerURL(from: urlTextField.text ?? "") else {
             showAlert(
                 "Server address required",
-                "Enter a full address, like https://stash.example.com or http://192.168.1.10:9999."
+                "Enter a full address, like https://stash.example.com or http://your-server:9999."
             )
             return
         }

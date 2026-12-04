@@ -13,7 +13,7 @@ Stash4iOS is a small iPhone and iPad app that shows your [Stash](https://github.
 
 ## Settings
 
-The address needs `http://` or `https://`. For example, `http://192.168.1.10:9999` or `https://stash.example.com`.
+The address needs `http://` or `https://`. For example, `http://your-server:9999` or `https://stash.example.com`.
 
 A Stash server on a home network is often plain HTTP. The app allows that, and iOS asks permission before it uses the local network.
 

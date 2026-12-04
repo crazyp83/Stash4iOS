@@ -17,7 +17,7 @@ enum StashSettings {
         set { setTrimmed(newValue, forKey: apiKeyKey) }
     }
 
-    /// Off unless the owner turns it on. Missing values stay off, so older installs keep normal certificate checks.
+    /// Off unless someone turns it on. A missing value stays off, so an existing install keeps the normal certificate check.
     static var trustServerCertificate: Bool {
         get { UserDefaults.standard.bool(forKey: trustServerCertificateKey) }
         set { UserDefaults.standard.set(newValue, forKey: trustServerCertificateKey) }
