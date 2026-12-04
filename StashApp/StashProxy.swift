@@ -34,6 +34,10 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         var upstreamFinished = false
         var closing = false
         var task: URLSessionTask?
+
+        init(connection: NWConnection) {
+            self.connection = connection
+        }
     }
 
     private let queue = DispatchQueue(label: "org.doylerules.stash.proxy")
