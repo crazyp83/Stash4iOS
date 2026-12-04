@@ -31,7 +31,7 @@ jobs:
 
     - name: Build and Archive
       run: |
-        xcodebuild -project StashApp.xcodeproj -scheme StashApp -destination 'generic/platform=iOS' -sdk iphoneos -configuration Release archive -archivePath StashApp.xcarchive CODE_SIGNING_ALLOWED=NO PRODUCT_BUNDLE_IDENTIFIER=org.doylerules.stash
+        xcodebuild -project StashApp.xcodeproj -scheme StashApp -destination 'generic/platform=iOS' -sdk iphoneos -configuration Release archive -archivePath StashApp.xcarchive CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}"
 
     - name: Create IPA
       run: |
@@ -49,8 +49,11 @@ jobs:
     - name: Read app version
       id: version
       run: |
-        VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' StashApp/Info.plist)
+        APP_PLIST="StashApp.xcarchive/Products/Applications/StashApp.app/Info.plist"
+        VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PLIST")
+        BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PLIST")
         echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        echo "build=$BUILD" >> "$GITHUB_OUTPUT"
         echo "ipa_size=$(stat -f%z StashApp.ipa)" >> "$GITHUB_OUTPUT"
 
     - name: Publish unsigned IPA as a GitHub Release
@@ -58,16 +61,17 @@ jobs:
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         VERSION: ${{ steps.version.outputs.version }}
+        BUILD_NUMBER: ${{ steps.version.outputs.build }}
         IPA_SIZE: ${{ steps.version.outputs.ipa_size }}
       run: |
         set -euo pipefail
         TAG="ios-${VERSION}"
         NOTES=$(cat <<EOF
-        Unsigned iOS build of Stash ${VERSION}.
+        Unsigned iOS build of Stash ${VERSION} (${BUILD_NUMBER}).
 
         Import StashApp.ipa into eSign and sign it with your own certificate before installing it.
 
-        Bundle ID: org.doylerules.stash
+        Bundle ID: com.crazyp83.stash4ios
         eSign source: https://raw.githubusercontent.com/crazyp83/Stash4iOS/main/docs/esign.json
         EOF
         )

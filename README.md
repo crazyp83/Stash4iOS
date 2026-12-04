@@ -25,9 +25,19 @@ Appearance is saved on this device and applied again the next time the app opens
 
 Test Connection asks the server for its Stash version. It does not save anything.
 
+## Signing
+
+The bundle id is `com.crazyp83.stash4ios`. A phone that already has the older `org.doylerules.stash` build keeps that copy. This id installs beside it, with no saved server until you enter one.
+
+`DEVELOPMENT_TEAM` in `project.yml` is the only Team ID setting. Leave it empty for the unsigned eSign IPA. When the paid Apple Developer account is ready, set it to the 10-character Team ID from the developer account. The unsigned build command below does not need that value.
+
+There are no app extensions, app groups, or keychain access groups. If one is added later, derive it from this bundle id, for example `group.com.crazyp83.stash4ios`.
+
+The marketing version is `MARKETING_VERSION` in `project.yml`, currently `1.0.0`. GitHub Actions sets the build number, `CURRENT_PROJECT_VERSION`, to the workflow run number. App Store Connect uses both: the marketing version, and a build number that increases for each upload of that version.
+
 ## Build
 
-The app targets iOS 15. GitHub Actions builds an unsigned IPA on every push and pull request to `main`. That IPA is for sideloading with Esign or a similar tool. Signing is left off on purpose.
+The app targets iOS 15. GitHub Actions builds an unsigned IPA on every push and pull request to `main`. That IPA is for sideloading with Esign or a similar tool. Signing is left off on purpose. The same run publishes `StashApp.ipa` on the GitHub Release tagged `ios-1.0.0`.
 
 To build locally on a Mac:
 

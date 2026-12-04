@@ -10,10 +10,14 @@ targets:
       - StashApp
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: org.doylerules.stash
+        PRODUCT_BUNDLE_IDENTIFIER: com.crazyp83.stash4ios
         INFOPLIST_FILE: StashApp/Info.plist
         CODE_SIGN_STYLE: Manual
+        # The only Team ID setting. Leave this empty for the unsigned eSign IPA.
+        # When a paid Apple Developer account is ready, set it to the 10-character Team ID.
         DEVELOPMENT_TEAM: ""
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
     entitlements:
