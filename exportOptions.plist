@@ -4,8 +4,6 @@
 <dict>
 	<key>method</key>
 	<string>release-testing</string>
-	<key>compileBitcode</key>
-	<false/>
 	<key>stripSwiftSymbols</key>
 	<false/>
 </dict>
