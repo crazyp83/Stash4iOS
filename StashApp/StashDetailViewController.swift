@@ -59,7 +59,7 @@ final class StashDetailViewController: UIViewController {
     }
 
     required init?(coder: NSCoder) {
-        nil
+        return nil
     }
 
     override func viewDidLoad() {

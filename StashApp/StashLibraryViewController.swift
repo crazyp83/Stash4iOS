@@ -49,7 +49,7 @@ final class StashLibraryViewController: UIViewController, UITableViewDataSource,
     }
 
     required init?(coder: NSCoder) {
-        nil
+        return nil
     }
 
     override func viewDidLoad() {
@@ -327,7 +327,7 @@ private final class StashThumbCell: UITableViewCell {
     }
 
     required init?(coder: NSCoder) {
-        nil
+        return nil
     }
 
     override func prepareForReuse() {
