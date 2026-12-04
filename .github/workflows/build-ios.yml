@@ -3,9 +3,16 @@ name: Build Stash4iOS
 on:
   push:
     branches: [ main ]
+    paths-ignore:
+      - "docs/**"
   pull_request:
     branches: [ main ]
+    paths-ignore:
+      - "docs/**"
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -15,47 +22,6 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
-
-    - name: Generate App Icons (from icon-1024.png)
-      run: |
-        mkdir -p StashApp/Assets.xcassets/AppIcon.appiconset
-        
-        # Generate all required iOS icon sizes from master 1024x1024
-        sips -Z 40 icon-1024.png --out StashApp/Assets.xcassets/AppIcon.appiconset/Icon-20@2x.png
-        sips -Z 60 icon-1024.png --out StashApp/Assets.xcassets/AppIcon.appiconset/Icon-20@3x.png
-        sips -Z 58 icon-1024.png --out StashApp/Assets.xcassets/AppIcon.appiconset/Icon-29@2x.png
-        sips -Z 87 icon-1024.png --out StashApp/Assets.xcassets/AppIcon.appiconset/Icon-29@3x.png
-        sips -Z 80 icon-1024.png --out StashApp/Assets.xcassets/AppIcon.appiconset/Icon-40@2x.png
-        sips -Z 120 icon-1024.png --out StashApp/Assets.xcassets/AppIcon.appiconset/Icon-40@3x.png
-        sips -Z 120 icon-1024.png --out StashApp/Assets.xcassets/AppIcon.appiconset/Icon-60@2x.png
-        sips -Z 180 icon-1024.png --out StashApp/Assets.xcassets/AppIcon.appiconset/Icon-60@3x.png
-        sips -Z 152 icon-1024.png --out StashApp/Assets.xcassets/AppIcon.appiconset/Icon-76@2x.png
-        sips -Z 167 icon-1024.png --out StashApp/Assets.xcassets/AppIcon.appiconset/Icon-83.5@2x.png
-        sips -Z 1024 icon-1024.png --out StashApp/Assets.xcassets/AppIcon.appiconset/Icon-1024.png
-        
-        # Create Contents.json
-        cat > StashApp/Assets.xcassets/AppIcon.appiconset/Contents.json << 'EOF'
-        {
-          "images" : [
-            {"filename" : "Icon-20@2x.png", "idiom" : "iphone", "scale" : "2x", "size" : "20x20"},
-            {"filename" : "Icon-20@3x.png", "idiom" : "iphone", "scale" : "3x", "size" : "20x20"},
-            {"filename" : "Icon-29@2x.png", "idiom" : "iphone", "scale" : "2x", "size" : "29x29"},
-            {"filename" : "Icon-29@3x.png", "idiom" : "iphone", "scale" : "3x", "size" : "29x29"},
-            {"filename" : "Icon-40@2x.png", "idiom" : "iphone", "scale" : "2x", "size" : "40x40"},
-            {"filename" : "Icon-40@3x.png", "idiom" : "iphone", "scale" : "3x", "size" : "40x40"},
-            {"filename" : "Icon-60@2x.png", "idiom" : "iphone", "scale" : "2x", "size" : "60x60"},
-            {"filename" : "Icon-60@3x.png", "idiom" : "iphone", "scale" : "3x", "size" : "60x60"},
-            {"filename" : "Icon-20@2x.png", "idiom" : "ipad", "scale" : "2x", "size" : "20x20"},
-            {"filename" : "Icon-20@3x.png", "idiom" : "ipad", "scale" : "3x", "size" : "20x20"},
-            {"filename" : "Icon-29@2x.png", "idiom" : "ipad", "scale" : "2x", "size" : "29x29"},
-            {"filename" : "Icon-40@2x.png", "idiom" : "ipad", "scale" : "2x", "size" : "40x40"},
-            {"filename" : "Icon-76@2x.png", "idiom" : "ipad", "scale" : "2x", "size" : "76x76"},
-            {"filename" : "Icon-83.5@2x.png", "idiom" : "ipad", "scale" : "2x", "size" : "83.5x83.5"},
-            {"filename" : "Icon-1024.png", "idiom" : "ios-marketing", "scale" : "1x", "size" : "1024x1024"}
-          ],
-          "info" : {"author" : "xcode", "version" : 1}
-        }
-        EOF
 
     - name: Install xcodegen
       run: brew install xcodegen
@@ -79,3 +45,66 @@ jobs:
       with:
         name: StashApp.ipa
         path: StashApp.ipa
+
+    - name: Read app version
+      id: version
+      run: |
+        VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' StashApp/Info.plist)
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+        echo "ipa_size=$(stat -f%z StashApp.ipa)" >> "$GITHUB_OUTPUT"
+
+    - name: Publish unsigned IPA as a GitHub Release
+      if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        VERSION: ${{ steps.version.outputs.version }}
+        IPA_SIZE: ${{ steps.version.outputs.ipa_size }}
+      run: |
+        set -euo pipefail
+        TAG="ios-${VERSION}"
+        NOTES=$(cat <<EOF
+        Unsigned iOS build of Stash ${VERSION}.
+
+        Import StashApp.ipa into eSign and sign it with your own certificate before installing it.
+
+        Bundle ID: org.doylerules.stash
+        eSign source: https://raw.githubusercontent.com/crazyp83/Stash4iOS/main/docs/esign.json
+        EOF
+        )
+        if gh release view "$TAG" >/dev/null 2>&1; then
+          gh release delete "$TAG" --yes --cleanup-tag
+        fi
+        gh release create "$TAG" StashApp.ipa \
+          --title "Stash ${VERSION}" \
+          --notes "$NOTES" \
+          --target "$GITHUB_SHA"
+
+        python3 - << 'PY'
+        import json, os
+        from datetime import date
+        path = "docs/esign.json"
+        with open(path) as handle:
+            data = json.load(handle)
+        version = os.environ["VERSION"]
+        app = data["apps"][0]
+        app["version"] = version
+        app["versionDate"] = date.today().isoformat()
+        app["size"] = int(os.environ["IPA_SIZE"])
+        app["downloadURL"] = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/ios-{version}/StashApp.ipa"
+        app["versionDescription"] = f"Build {os.environ['GITHUB_RUN_NUMBER']}. Sign this IPA in eSign with your own certificate, then install it."
+        with open(path, "w") as handle:
+            json.dump(data, handle, indent=2)
+            handle.write("\n")
+        PY
+
+        if [[ "${GITHUB_EVENT_NAME}" == "push" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/esign.json
+          if git diff --cached --quiet; then
+            echo "eSign source already matches this build"
+          else
+            git commit -m "Update eSign source for Stash ${VERSION} [skip ci]"
+            git push origin HEAD:main
+          fi
+        fi
