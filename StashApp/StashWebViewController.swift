@@ -713,8 +713,8 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             guard let self else { return }
             self.apiKeyLookupInFlight = false
             switch result {
-            case .failure(let message):
-                self.fetchAPIKeyOverNetwork(interactive: interactive, note: message)
+            case .failure(let error):
+                self.fetchAPIKeyOverNetwork(interactive: interactive, note: error.message)
             case .success(let response):
                 self.handleAPIKeyRead(status: response.status, body: response.body, interactive: interactive)
             }
@@ -778,9 +778,9 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             guard let self else { return }
             self.apiKeyLookupInFlight = false
             switch result {
-            case .failure(let message):
-                StashDebugLog.shared.add(.error, "API key create failed: \(message)", isError: true)
-                self.showMessage("Couldn't create an API key", message)
+            case .failure(let error):
+                StashDebugLog.shared.add(.error, "API key create failed: \(error.message)", isError: true)
+                self.showMessage("Couldn't create an API key", error.message)
             case .success(let response):
                 if response.status == 401 || response.status == 403 {
                     self.showMessage("Sign in first", "Stash asked for a sign-in before it would create an API key.")
@@ -892,7 +892,11 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         return "/" + trimmed + "/graphql"
     }
 
-    private func runPageGraphQL(_ query: String, completion: @escaping (Result<(status: Int, body: Data), String>) -> Void) {
+    private struct PageError: Error {
+        var message: String
+    }
+
+    private func runPageGraphQL(_ query: String, completion: @escaping (Result<(status: Int, body: Data), PageError>) -> Void) {
         let script = """
         const response = await fetch(path, {
           method: "POST",
@@ -912,10 +916,10 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             DispatchQueue.main.async {
                 switch result {
                 case .failure(let error):
-                    completion(.failure(error.localizedDescription))
+                    completion(.failure(PageError(message: error.localizedDescription)))
                 case .success(let value):
                     guard let payload = value as? [String: Any] else {
-                        completion(.failure("The page did not return a result."))
+                        completion(.failure(PageError(message: "The page did not return a result.")))
                         return
                     }
                     let status = (payload["status"] as? NSNumber)?.intValue ?? 0
