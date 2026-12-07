@@ -20,6 +20,11 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     private var screen: StashScreen = .web
     private var gearCenterX: NSLayoutConstraint?
     private var gearCenterY: NSLayoutConstraint?
+    private let loadErrorPanel = UIView()
+    private let loadErrorLabel = UILabel()
+    private var loadErrorMessage: String?
+    private var loadGeneration = 0
+    private var mainFrameHTTPStatus: Int?
     private static let settingsHandlerName = "settings"
     private static let pullHandlerName = "pullRefresh"
     private static let gearHiddenKey = "settingsButtonHidden"
@@ -32,6 +37,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         view.backgroundColor = .systemBackground
         setupWebView()
         setupSettingsButton()
+        setupLoadErrorPanel()
         loadContent()
     }
 
@@ -43,6 +49,8 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
 
     private func setupWebView() {
         let config = WKWebViewConfiguration()
+        // Persistent store so the login cookie survives leaving the page and relaunching.
+        config.websiteDataStore = .default
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         let controller = config.userContentController
@@ -73,6 +81,45 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         webView.scrollView.refreshControl = refreshControl
         self.webView = webView
         setupRefreshBanner()
+    }
+
+    private func setupLoadErrorPanel() {
+        loadErrorPanel.backgroundColor = .systemBackground
+        loadErrorPanel.isHidden = true
+        loadErrorPanel.translatesAutoresizingMaskIntoConstraints = false
+
+        loadErrorLabel.font = .preferredFont(forTextStyle: .body)
+        loadErrorLabel.textColor = .label
+        loadErrorLabel.textAlignment = .center
+        loadErrorLabel.numberOfLines = 0
+        loadErrorLabel.adjustsFontForContentSizeCategory = true
+
+        var retryConfig = UIButton.Configuration.filled()
+        retryConfig.title = "Retry"
+        retryConfig.cornerStyle = .medium
+        let retryButton = UIButton(configuration: retryConfig)
+        retryButton.addTarget(self, action: #selector(retryLoad), for: .touchUpInside)
+        retryButton.accessibilityLabel = "Retry"
+
+        let stack = UIStackView(arrangedSubviews: [loadErrorLabel, retryButton])
+        stack.axis = .vertical
+        stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        loadErrorPanel.addSubview(stack)
+        view.addSubview(loadErrorPanel)
+
+        NSLayoutConstraint.activate([
+            loadErrorPanel.topAnchor.constraint(equalTo: view.topAnchor),
+            loadErrorPanel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            loadErrorPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            loadErrorPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+
+            stack.centerYAnchor.constraint(equalTo: loadErrorPanel.centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: loadErrorPanel.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: loadErrorPanel.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+        ])
+        view.bringSubviewToFront(settingsButton)
     }
 
     private func setupRefreshBanner() {
@@ -259,7 +306,9 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         screen = .web
         libraryController?.view.isHidden = true
         webView.isHidden = false
+        loadErrorPanel.isHidden = loadErrorMessage == nil
         settingsButton.menu = gearMenu()
+        view.bringSubviewToFront(loadErrorPanel)
         view.bringSubviewToFront(refreshBanner)
         view.bringSubviewToFront(settingsButton)
     }
@@ -279,6 +328,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             return
         }
         StashProxy.shared.update(server: server, apiKey: currentAPIKey)
+        beginPageLoad()
         do {
             let local = try StashProxy.shared.localPageURL(for: server, path: path)
             webView.load(URLRequest(url: local))
@@ -311,6 +361,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         libraryController?.view.isHidden = false
         libraryController?.prepareForDisplay()
         webView.isHidden = true
+        loadErrorPanel.isHidden = true
         settingsButton.menu = gearMenu()
         view.bringSubviewToFront(settingsButton)
     }
@@ -346,6 +397,12 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         }
     }
 
+    private func beginPageLoad() {
+        loadGeneration += 1
+        mainFrameHTTPStatus = nil
+        hideLoadError()
+    }
+
     private func loadStashServer(_ urlString: String) {
         guard let serverURL = StashSettings.validatedServerURL(from: urlString) else {
             endRefreshing()
@@ -355,6 +412,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         }
 
         StashProxy.shared.update(server: serverURL, apiKey: currentAPIKey)
+        beginPageLoad()
         do {
             let localURL = try StashProxy.shared.localPageURL(for: serverURL)
             webView.load(URLRequest(url: localURL))
@@ -365,6 +423,8 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     }
 
     private func showWelcomeScreen() {
+        mainFrameHTTPStatus = nil
+        hideLoadError()
         webView.loadHTMLString(Self.welcomeHTML, baseURL: nil)
     }
 
@@ -386,6 +446,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             if let serverURL = StashSettings.validatedServerURL(from: currentServerURL ?? "") {
                 StashProxy.shared.update(server: serverURL, apiKey: currentAPIKey)
             }
+            beginPageLoad()
             webView.reload()
             return
         }
@@ -405,18 +466,32 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     }
 
     private func showError(_ message: String) {
-        guard view.window != nil else {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.view.window != nil else { return }
-                self.showError(message)
-            }
-            return
-        }
-        guard presentedViewController == nil else { return }
+        showLoadError(message)
+    }
 
-        let alert = UIAlertController(title: "Couldn't open Stash", message: message, preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .default))
-        present(alert, animated: true)
+    private func showLoadError(_ message: String) {
+        let clipped = message.count > 300 ? String(message.prefix(300)) : message
+        loadErrorMessage = clipped
+        loadErrorLabel.text = clipped
+        guard screen == .web else { return }
+        loadErrorPanel.isHidden = false
+        view.bringSubviewToFront(loadErrorPanel)
+        view.bringSubviewToFront(refreshBanner)
+        view.bringSubviewToFront(settingsButton)
+    }
+
+    private func hideLoadError() {
+        loadErrorMessage = nil
+        loadErrorPanel.isHidden = true
+    }
+
+    @objc private func retryLoad() {
+        hideLoadError()
+        if let serverURL = currentServerURL {
+            loadStashServer(serverURL)
+        } else {
+            showWelcomeScreen()
+        }
     }
 
     private static func isBenignNavigationError(_ error: Error) -> Bool {
@@ -452,20 +527,52 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         openSettings()
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if navigationResponse.isForMainFrame, let http = navigationResponse.response as? HTTPURLResponse {
+            mainFrameHTTPStatus = http.statusCode
+        }
+        decisionHandler(.allow)
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         endRefreshing()
+        guard let scheme = webView.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            return
+        }
+        let generation = loadGeneration
+        let status = mainFrameHTTPStatus ?? 200
+        if (300..<400).contains(status) {
+            showLoadError("The server sent a redirect (HTTP \(status)) and the page did not open it.")
+            return
+        }
+        guard status >= 400 else {
+            hideLoadError()
+            return
+        }
+        webView.evaluateJavaScript("document.body ? document.body.innerText : ''") { [weak self] result, _ in
+            guard let self, self.loadGeneration == generation else { return }
+            let body = (result as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let clipped = body.count > 300 ? String(body.prefix(300)) : body
+            let message = clipped.isEmpty ? "The server replied with HTTP \(status)." : clipped
+            self.showLoadError(message)
+        }
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         endRefreshing()
         guard !Self.isBenignNavigationError(error) else { return }
-        showError(error.localizedDescription)
+        showLoadError(error.localizedDescription)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         endRefreshing()
         guard !Self.isBenignNavigationError(error) else { return }
-        showError(error.localizedDescription)
+        showLoadError(error.localizedDescription)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        endRefreshing()
+        showLoadError("The page stopped. Try again.")
     }
 
     private static let pullScript = """

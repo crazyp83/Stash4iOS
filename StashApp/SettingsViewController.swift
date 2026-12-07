@@ -256,6 +256,12 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
 
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard let data, !data.isEmpty else {
+            if status == 401 || status == 403 {
+                return (
+                    "Server reachable",
+                    "Stash answered HTTP \(status) and wants a sign-in. Leave the API key empty to sign in on the page, or paste an API key."
+                )
+            }
             return ("No response", "The server returned an empty response (HTTP \(status)).")
         }
 
