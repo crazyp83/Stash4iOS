@@ -28,6 +28,11 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     private var navigationGenerations: [ObjectIdentifier: Int] = [:]
     private var pageProblems: [String] = []
     private var lastDecideURL = ""
+    private var pageUsesProxy = false
+    private var apiKeyLookupInFlight = false
+    private var declinedAPIKeyCreate = false
+    private var didAttemptAPIKeyLookup = false
+    private let apiKeyToast = ToastLabel()
     private var mainFrameHTTPStatus: Int?
     private static let loadTimeout: TimeInterval = 30
     private static let settingsHandlerName = "settings"
@@ -101,6 +106,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         webView.scrollView.refreshControl = refreshControl
         self.webView = webView
         setupRefreshBanner()
+        setupAPIKeyToast()
     }
 
     private func setupLoadErrorPanel() {
@@ -185,6 +191,40 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             refreshBanner.widthAnchor.constraint(equalToConstant: 120),
             refreshBanner.heightAnchor.constraint(equalToConstant: 28)
         ])
+    }
+
+    private func setupAPIKeyToast() {
+        apiKeyToast.text = "API key saved from your Stash account"
+        apiKeyToast.font = .preferredFont(forTextStyle: .subheadline)
+        apiKeyToast.textAlignment = .center
+        apiKeyToast.textColor = .label
+        apiKeyToast.backgroundColor = UIColor.secondarySystemBackground.withAlphaComponent(0.96)
+        apiKeyToast.layer.cornerRadius = 14
+        apiKeyToast.layer.masksToBounds = true
+        apiKeyToast.numberOfLines = 0
+        apiKeyToast.isHidden = true
+        apiKeyToast.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(apiKeyToast)
+        NSLayoutConstraint.activate([
+            apiKeyToast.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 44),
+            apiKeyToast.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            apiKeyToast.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            apiKeyToast.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            apiKeyToast.widthAnchor.constraint(lessThanOrEqualToConstant: 320),
+            apiKeyToast.heightAnchor.constraint(greaterThanOrEqualToConstant: 36)
+        ])
+    }
+
+    private func showAPIKeyToast() {
+        apiKeyToast.alpha = 1
+        apiKeyToast.isHidden = false
+        view.bringSubviewToFront(apiKeyToast)
+        view.bringSubviewToFront(settingsButton)
+        UIView.animate(withDuration: 0.25, delay: 2.4, options: [.curveEaseIn]) { [weak self] in
+            self?.apiKeyToast.alpha = 0
+        } completion: { [weak self] _ in
+            self?.apiKeyToast.isHidden = true
+        }
     }
 
     private func setupSettingsButton() {
@@ -458,27 +498,49 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
 
     private func loadServerPage(server: URL, path: String, query: String?) {
         StashProxy.shared.update(server: server, apiKey: currentAPIKey)
-        beginPageLoad()
-        let useProxy = wantsProxy
-        do {
-            let url = try pageURL(server: server, path: path, query: query, useProxy: useProxy)
-            var request = URLRequest(url: url)
-            request.cachePolicy = .reloadIgnoringLocalCacheData
-            StashDebugLog.shared.add(.navigation, "load \(useProxy ? "proxy" : "direct") \(StashHTTPFraming.sanitizedURLString(url))")
-            webView.load(request)
-        } catch {
-            disarmLoadTimeout()
-            endRefreshing()
-            showError(error.localizedDescription)
+        decidePageProxy(server: server) { [weak self] useProxy in
+            guard let self else { return }
+            self.pageUsesProxy = useProxy
+            self.beginPageLoad()
+            do {
+                let url = try self.pageURL(server: server, path: path, query: query, useProxy: useProxy)
+                var request = URLRequest(url: url)
+                request.cachePolicy = .reloadIgnoringLocalCacheData
+                StashDebugLog.shared.add(.navigation, "load \(useProxy ? "proxy" : "direct") \(StashHTTPFraming.sanitizedURLString(url))")
+                self.webView.load(request)
+            } catch {
+                self.disarmLoadTimeout()
+                self.endRefreshing()
+                self.showError(error.localizedDescription)
+            }
         }
     }
 
-    private var wantsProxy: Bool {
-        StashHTTPFraming.shouldUseProxy(
-            apiKeyIsSet: !(currentAPIKey ?? "").isEmpty,
-            trustCertificate: StashSettings.trustServerCertificate,
-            bypass: StashSettings.bypassProxy
-        )
+    /// Certificate trust always uses the proxy. A key typed in Settings uses it
+    /// only when this server has no session cookie. A key saved from the page does not.
+    private func decidePageProxy(server: URL, completion: @escaping (Bool) -> Void) {
+        let typed = StashSettings.apiKeyOrigin == .manual && !(StashSettings.apiKey ?? "").isEmpty
+        if StashSettings.bypassProxy || (!typed && !StashSettings.trustServerCertificate) {
+            let useProxy = StashHTTPFraming.shouldUseProxy(
+                apiKeyIsSet: !(StashSettings.apiKey ?? "").isEmpty,
+                apiKeyWasTyped: StashSettings.apiKeyOrigin == .manual,
+                hasCookieSession: StashSettings.hasSessionCookie,
+                trustCertificate: StashSettings.trustServerCertificate,
+                bypass: StashSettings.bypassProxy
+            )
+            completion(useProxy)
+            return
+        }
+        refreshSessionCookie(server: server) { hasCookie in
+            let useProxy = StashHTTPFraming.shouldUseProxy(
+                apiKeyIsSet: !(StashSettings.apiKey ?? "").isEmpty,
+                apiKeyWasTyped: StashSettings.apiKeyOrigin == .manual,
+                hasCookieSession: hasCookie,
+                trustCertificate: StashSettings.trustServerCertificate,
+                bypass: StashSettings.bypassProxy
+            )
+            completion(useProxy)
+        }
     }
 
     private func pageURL(server: URL, path: String, query: String?, useProxy: Bool) throws -> URL {
@@ -640,6 +702,10 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     }
 
     func settingsDidSave(serverURL: String, apiKey: String) {
+        if serverURL != currentServerURL {
+            declinedAPIKeyCreate = false
+            didAttemptAPIKeyLookup = false
+        }
         StashSettings.serverURL = serverURL
         StashSettings.apiKey = apiKey
         currentServerURL = StashSettings.serverURL
@@ -648,6 +714,209 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             loadStashServer(currentServerURL)
         } else {
             showWelcomeScreen()
+        }
+    }
+
+    func settingsDidRequestAPIKey() {
+        declinedAPIKeyCreate = false
+        didAttemptAPIKeyLookup = false
+        fetchAPIKey(interactive: true)
+    }
+
+    private func refreshSessionCookie(server explicit: URL?, completion: ((Bool) -> Void)? = nil) {
+        let server = explicit ?? StashSettings.validatedServerURL(from: currentServerURL ?? "")
+        guard let server else {
+            StashSettings.hasSessionCookie = false
+            completion?(false)
+            return
+        }
+        WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+            let hasCookie = cookies.contains {
+                StashHTTPFraming.isSessionCookie(name: $0.name, domain: $0.domain, server: server)
+            }
+            DispatchQueue.main.async {
+                StashSettings.hasSessionCookie = hasCookie
+                completion?(hasCookie)
+            }
+        }
+    }
+
+    private func isLoginPage(_ url: URL) -> Bool {
+        let path = url.path.lowercased()
+        return path == "/login" || path.hasSuffix("/login")
+    }
+
+    private func maybeFetchAPIKey(from url: URL) {
+        guard !didAttemptAPIKeyLookup else { return }
+        guard (currentAPIKey ?? "").isEmpty, StashSettings.apiKey == nil else { return }
+        guard !isLoginPage(url) else { return }
+        fetchAPIKey(interactive: false)
+    }
+
+    private func fetchAPIKey(interactive: Bool) {
+        guard !apiKeyLookupInFlight else { return }
+        if !interactive { didAttemptAPIKeyLookup = true }
+        guard let url = webView.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            if interactive {
+                showMessage("Sign in first", "Open your Stash page and sign in, then try again.")
+            }
+            return
+        }
+        if isLoginPage(url) {
+            if interactive {
+                showMessage("Sign in first", "Sign in on the Stash page, then get the API key.")
+            }
+            return
+        }
+        apiKeyLookupInFlight = true
+        runPageGraphQL(StashHTTPFraming.readAPIKeyQuery) { [weak self] result in
+            guard let self else { return }
+            self.apiKeyLookupInFlight = false
+            switch result {
+            case .failure(let message):
+                StashDebugLog.shared.add(.error, "API key lookup failed: \(message)", isError: true)
+                if interactive {
+                    self.showMessage("Couldn't read the API key", message)
+                }
+            case .success(let response):
+                self.handleAPIKeyRead(status: response.status, body: response.body, interactive: interactive)
+            }
+        }
+    }
+
+    private func handleAPIKeyRead(status: Int, body: Data, interactive: Bool) {
+        if status == 401 || status == 403 {
+            StashDebugLog.shared.add(.request, "API key lookup needs a sign-in (HTTP \(status))")
+            if interactive {
+                showMessage("Sign in first", "Stash asked for a sign-in before it would share the API key.")
+            }
+            return
+        }
+        switch StashHTTPFraming.configurationAPIKey(from: body) {
+        case .success(let key):
+            let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                storeAccountAPIKey(trimmed)
+                return
+            }
+            if StashSettings.apiKey != nil {
+                StashDebugLog.shared.add(.request, "Stash has no API key. Left the saved key unchanged.")
+                if interactive {
+                    showMessage("No API key on Stash", "This server has no API key. The key saved on this iPhone was left as it is.")
+                }
+                return
+            }
+            if !interactive && declinedAPIKeyCreate { return }
+            offerToCreateAPIKey()
+        case .failure(let message):
+            StashDebugLog.shared.add(.error, "API key lookup failed: \(message)", isError: true)
+            if interactive {
+                showMessage("Couldn't read the API key", message)
+            }
+        }
+    }
+
+    private func offerToCreateAPIKey() {
+        declinedAPIKeyCreate = true
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(
+            title: "Your Stash server has no API key. Create one now?",
+            message: nil,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "Create", style: .default) { [weak self] _ in
+            self?.createAPIKey()
+        })
+        alert.addAction(UIAlertAction(title: "Not now", style: .cancel))
+        present(alert, animated: true)
+    }
+
+    private func createAPIKey() {
+        guard StashSettings.apiKey == nil else {
+            StashDebugLog.shared.add(.request, "Skipped generateAPIKey because a key is already saved")
+            return
+        }
+        apiKeyLookupInFlight = true
+        runPageGraphQL(StashHTTPFraming.generateAPIKeyMutation) { [weak self] result in
+            guard let self else { return }
+            self.apiKeyLookupInFlight = false
+            switch result {
+            case .failure(let message):
+                StashDebugLog.shared.add(.error, "API key create failed: \(message)", isError: true)
+                self.showMessage("Couldn't create an API key", message)
+            case .success(let response):
+                if response.status == 401 || response.status == 403 {
+                    self.showMessage("Sign in first", "Stash asked for a sign-in before it would create an API key.")
+                    return
+                }
+                switch StashHTTPFraming.generatedAPIKey(from: response.body) {
+                case .success(let key):
+                    let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else {
+                        self.showMessage("Couldn't create an API key", "Stash did not return a key.")
+                        return
+                    }
+                    self.storeAccountAPIKey(trimmed)
+                case .failure(let message):
+                    StashDebugLog.shared.add(.error, "API key create failed: \(message)", isError: true)
+                    self.showMessage("Couldn't create an API key", message)
+                }
+            }
+        }
+    }
+
+    private func storeAccountAPIKey(_ key: String) {
+        StashSettings.apiKey = key
+        StashSettings.apiKeyOrigin = .account
+        currentAPIKey = key
+        if let server = StashSettings.validatedServerURL(from: currentServerURL ?? "") {
+            StashProxy.shared.update(server: server, apiKey: key)
+        }
+        StashDebugLog.shared.add(.request, "API key saved from Stash account")
+        showAPIKeyToast()
+    }
+
+    private func graphqlPath() -> String {
+        guard let server = StashSettings.validatedServerURL(from: currentServerURL ?? "") else { return "/graphql" }
+        let base = URLComponents(url: server, resolvingAgainstBaseURL: false)?.percentEncodedPath ?? ""
+        let trimmed = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.isEmpty { return "/graphql" }
+        return "/" + trimmed + "/graphql"
+    }
+
+    private func runPageGraphQL(_ query: String, completion: @escaping (Result<(status: Int, body: Data), String>) -> Void) {
+        let script = """
+        const response = await fetch(path, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json", "Accept": "application/json" },
+          body: JSON.stringify({ query: query })
+        });
+        const text = await response.text();
+        return { status: response.status, body: text };
+        """
+        webView.callAsyncJavaScript(
+            script,
+            arguments: ["path": graphqlPath(), "query": query],
+            in: nil,
+            in: .page
+        ) { result in
+            DispatchQueue.main.async {
+                switch result {
+                case .failure(let error):
+                    completion(.failure(error.localizedDescription))
+                case .success(let value):
+                    guard let payload = value as? [String: Any] else {
+                        completion(.failure("The page did not return a result."))
+                        return
+                    }
+                    let status = (payload["status"] as? NSNumber)?.intValue ?? 0
+                    let text = payload["body"] as? String ?? ""
+                    completion(.success((status, Data(text.utf8))))
+                }
+            }
         }
     }
 
@@ -686,7 +955,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             decisionHandler(.allow)
             return
         }
-        if wantsProxy, StashHTTPFraming.isSameServer(url, server), !StashHTTPFraming.isLoopback(url) {
+        if pageUsesProxy, StashHTTPFraming.isSameServer(url, server), !StashHTTPFraming.isLoopback(url) {
             decisionHandler(.cancel)
             let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let path = components?.percentEncodedPath ?? "/"
@@ -739,6 +1008,10 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         }
         guard status >= 400 else {
             hideLoadError()
+            if let page = webView.url {
+                refreshSessionCookie(server: nil)
+                maybeFetchAPIKey(from: page)
+            }
             return
         }
         webView.evaluateJavaScript("document.body ? document.body.innerText : ''") { [weak self] result, _ in
@@ -965,6 +1238,13 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     </body>
     </html>
     """
+}
+
+private final class ToastLabel: UILabel {
+    override var intrinsicContentSize: CGSize {
+        let size = super.intrinsicContentSize
+        return CGSize(width: size.width + 28, height: max(36, size.height + 16))
+    }
 }
 
 private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {

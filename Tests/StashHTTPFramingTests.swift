@@ -3,11 +3,63 @@ import XCTest
 @testable import StashFraming
 
 final class StashHTTPFramingTests: XCTestCase {
-    func testDirectLoadUnlessKeyOrTrustRequiresProxy() {
-        XCTAssertFalse(StashHTTPFraming.shouldUseProxy(apiKeyIsSet: false, trustCertificate: false, bypass: false))
-        XCTAssertTrue(StashHTTPFraming.shouldUseProxy(apiKeyIsSet: true, trustCertificate: false, bypass: false))
-        XCTAssertTrue(StashHTTPFraming.shouldUseProxy(apiKeyIsSet: false, trustCertificate: true, bypass: false))
-        XCTAssertFalse(StashHTTPFraming.shouldUseProxy(apiKeyIsSet: true, trustCertificate: true, bypass: true))
+    func testDirectLoadUnlessManualKeyOrTrustNeedsProxy() {
+        XCTAssertFalse(StashHTTPFraming.shouldUseProxy(
+            apiKeyIsSet: false, apiKeyWasTyped: false, hasCookieSession: false, trustCertificate: false, bypass: false
+        ))
+        XCTAssertFalse(StashHTTPFraming.shouldUseProxy(
+            apiKeyIsSet: true, apiKeyWasTyped: false, hasCookieSession: true, trustCertificate: false, bypass: false
+        ))
+        XCTAssertTrue(StashHTTPFraming.shouldUseProxy(
+            apiKeyIsSet: true, apiKeyWasTyped: true, hasCookieSession: false, trustCertificate: false, bypass: false
+        ))
+        XCTAssertFalse(StashHTTPFraming.shouldUseProxy(
+            apiKeyIsSet: true, apiKeyWasTyped: true, hasCookieSession: true, trustCertificate: false, bypass: false
+        ))
+        XCTAssertTrue(StashHTTPFraming.shouldUseProxy(
+            apiKeyIsSet: false, apiKeyWasTyped: false, hasCookieSession: false, trustCertificate: true, bypass: false
+        ))
+        XCTAssertFalse(StashHTTPFraming.shouldUseProxy(
+            apiKeyIsSet: true, apiKeyWasTyped: true, hasCookieSession: false, trustCertificate: true, bypass: true
+        ))
+    }
+
+    func testSessionCookieMatchesTheStashHost() {
+        let server = URL(string: "https://stash.example.com")!
+        XCTAssertTrue(StashHTTPFraming.isSessionCookie(name: "session", domain: "stash.example.com", server: server))
+        XCTAssertTrue(StashHTTPFraming.isSessionCookie(name: "session", domain: ".stash.example.com", server: server))
+        XCTAssertFalse(StashHTTPFraming.isSessionCookie(name: "other", domain: "stash.example.com", server: server))
+        XCTAssertFalse(StashHTTPFraming.isSessionCookie(name: "session", domain: "example.com", server: server))
+    }
+
+    func testReadsAndGeneratesAPIKeyWithoutClearing() throws {
+        XCTAssertFalse(StashHTTPFraming.generateAPIKeyMutation.contains("clear"))
+        XCTAssertTrue(StashHTTPFraming.generateAPIKeyMutation.contains("input: {}"))
+
+        let existing = Data(#"{"data":{"configuration":{"general":{"apiKey":"already-set"}}}}"#.utf8)
+        guard case .success(let existingKey) = StashHTTPFraming.configurationAPIKey(from: existing) else {
+            return XCTFail("expected the saved key")
+        }
+        XCTAssertEqual(existingKey, "already-set")
+
+        let missing = Data(#"{"data":{"configuration":{"general":{"apiKey":""}}}}"#.utf8)
+        guard case .success(let missingKey) = StashHTTPFraming.configurationAPIKey(from: missing) else {
+            return XCTFail("expected an empty key")
+        }
+        XCTAssertEqual(missingKey, "")
+
+        let created = Data(#"{"data":{"generateAPIKey":"new-key"}}"#.utf8)
+        guard case .success(let createdKey) = StashHTTPFraming.generatedAPIKey(from: created) else {
+            return XCTFail("expected a created key")
+        }
+        XCTAssertEqual(createdKey, "new-key")
+
+        let denied = Data(#"{"errors":[{"message":"ApiKey: super-secret was denied"}]}"#.utf8)
+        let failure = StashHTTPFraming.configurationAPIKey(from: denied)
+        guard case .failure(let message) = failure else {
+            return XCTFail("expected a failure")
+        }
+        XCTAssertFalse(message.contains("super-secret"))
     }
 
     func testCookieDropsDomainAndSecure() {

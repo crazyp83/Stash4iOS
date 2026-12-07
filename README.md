@@ -17,7 +17,9 @@ The address needs `http://` or `https://`. For example, `http://your-server:9999
 
 A Stash server on a home network is often plain HTTP. The app allows that, and iOS asks permission before it uses the local network.
 
-The API key is optional. Leave it empty to sign in on the page. With no key, and with the certificate switch off, the page opens your server address directly. When you save a key, an on-device proxy adds it to every request the page makes, including images and Stash's own data calls. The key stays on this device and is not put in the page address. Turning on **Trust this server's certificate** also uses that proxy, so the switch can apply to the saved server only.
+The API key is optional. Leave it empty to sign in on the page. With no key, and with the certificate switch off, the page opens your server address directly. After a password sign-in, the app reads the API key from your Stash account and saves it on this device for Scenes and Performers. The page stays on the server address so the sign-in cookie keeps working. Get API key from Stash, in Settings, does the same thing when you ask. If the server has no key yet, the app asks before it creates one. It does not replace a key that already exists.
+
+A key you type in Settings is added to page requests only when you are not signed in on the page. Turning on **Trust this server's certificate** also uses that on-device proxy, so the switch can apply to the saved server only. The key is not put in the page address.
 
 If a page does not finish loading, the app stops the spinner, shows what went wrong, and offers Retry. Debug, on that screen and in Settings, keeps a log of requests, JavaScript console output, and page loads. Run diagnostics compares the server with the proxy. Copy, Share, and Send to Developer send that log. The mail draft goes to the address in the app and does not upload the log anywhere else. API keys and cookies are left out of the log.
 
@@ -35,11 +37,11 @@ The bundle id is `com.crazyp83.stash4ios`. A phone that already has the older `o
 
 There are no app extensions, app groups, or keychain access groups. If one is added later, derive it from this bundle id, for example `group.com.crazyp83.stash4ios`.
 
-The marketing version is `MARKETING_VERSION` in `project.yml`, currently `1.0.2`. GitHub Actions sets the build number, `CURRENT_PROJECT_VERSION`, to the workflow run number. App Store Connect uses both: the marketing version, and a build number that increases for each upload of that version.
+The marketing version is `MARKETING_VERSION` in `project.yml`, currently `1.0.3`. GitHub Actions sets the build number, `CURRENT_PROJECT_VERSION`, to the workflow run number. App Store Connect uses both: the marketing version, and a build number that increases for each upload of that version.
 
 ## Build
 
-The app targets iOS 15. GitHub Actions runs the framing tests, then builds an unsigned IPA on every push and pull request to `main`. That IPA is for sideloading with Esign or a similar tool. Signing is left off on purpose. The same run publishes `StashApp.ipa` on the GitHub Release tagged `ios-` plus the marketing version, for example `ios-1.0.2`.
+The app targets iOS 15. GitHub Actions runs the framing tests, then builds an unsigned IPA on every push and pull request to `main`. That IPA is for sideloading with Esign or a similar tool. Signing is left off on purpose. The same run publishes `StashApp.ipa` on the GitHub Release tagged `ios-` plus the marketing version, for example `ios-1.0.3`.
 
 To build locally on a Mac:
 

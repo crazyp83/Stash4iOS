@@ -12,14 +12,72 @@ public enum StashHTTPFraming {
         case badChunk
     }
 
-    /// Direct loads are the normal path. The proxy exists to attach an API key,
-    /// and to accept one saved server's certificate when that switch is on.
+    /// The page stays on the real server after a password sign-in, even once
+    /// that sign-in has saved an API key. The proxy is for a key typed by hand
+    /// when there is no session cookie, and for the certificate switch.
     /// Bypass always wins so the debug screen can compare the two paths.
-    public static func shouldUseProxy(apiKeyIsSet: Bool, trustCertificate: Bool, bypass: Bool) -> Bool {
+    public static func shouldUseProxy(
+        apiKeyIsSet: Bool,
+        apiKeyWasTyped: Bool,
+        hasCookieSession: Bool,
+        trustCertificate: Bool,
+        bypass: Bool
+    ) -> Bool {
         if bypass { return false }
-        if apiKeyIsSet { return true }
         if trustCertificate { return true }
+        if apiKeyIsSet && apiKeyWasTyped && !hasCookieSession { return true }
         return false
+    }
+
+    /// Stash stores the password sign-in in a cookie named `session`.
+    public static func isSessionCookie(name: String, domain: String, server: URL) -> Bool {
+        guard name == "session" else { return false }
+        let host = server.host?.lowercased() ?? ""
+        guard !host.isEmpty else { return false }
+        let cookieHost = domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        return host == cookieHost
+    }
+
+    public static let readAPIKeyQuery = "{ configuration { general { apiKey } } }"
+    /// Empty input only. `clear: true` would delete the key other clients already use.
+    public static let generateAPIKeyMutation = "mutation { generateAPIKey(input: {}) }"
+
+    /// The key from `configuration { general { apiKey } }`, or a failure message with no secret.
+    public static func configurationAPIKey(from body: Data) -> Result<String, String> {
+        graphqlString(from: body, path: ["configuration", "general", "apiKey"])
+    }
+
+    /// The key returned by `generateAPIKey`.
+    public static func generatedAPIKey(from body: Data) -> Result<String, String> {
+        graphqlString(from: body, path: ["generateAPIKey"])
+    }
+
+    private static func graphqlString(from body: Data, path: [String]) -> Result<String, String> {
+        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            return .failure("Stash did not return JSON.")
+        }
+        if let data = json["data"] as? [String: Any] {
+            var current: Any = data
+            var found = true
+            for name in path {
+                guard let object = current as? [String: Any], let next = object[name] else {
+                    found = false
+                    break
+                }
+                current = next
+            }
+            if found {
+                if let text = current as? String { return .success(text) }
+                if current is NSNull { return .success("") }
+                return .failure("Stash returned an unexpected API key value.")
+            }
+        }
+        if let errors = json["errors"] as? [[String: Any]],
+           let message = errors.first?["message"] as? String,
+           !message.isEmpty {
+            return .failure(redact(message))
+        }
+        return .failure("Stash did not return an API key.")
     }
 
     public static func isLoopback(_ url: URL) -> Bool {

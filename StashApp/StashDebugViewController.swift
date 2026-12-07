@@ -26,6 +26,8 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
         let proxy = StashHTTPFraming.shouldUseProxy(
             apiKeyIsSet: StashSettings.apiKey != nil,
+            apiKeyWasTyped: StashSettings.apiKeyOrigin == .manual,
+            hasCookieSession: StashSettings.hasSessionCookie,
             trustCertificate: StashSettings.trustServerCertificate,
             bypass: StashSettings.bypassProxy
         )
@@ -254,6 +256,8 @@ final class StashDebugViewController: UIViewController {
     private func updateStatus() {
         let proxy = StashHTTPFraming.shouldUseProxy(
             apiKeyIsSet: StashSettings.apiKey != nil,
+            apiKeyWasTyped: StashSettings.apiKeyOrigin == .manual,
+            hasCookieSession: StashSettings.hasSessionCookie,
             trustCertificate: StashSettings.trustServerCertificate,
             bypass: bypassSwitch.isOn
         )

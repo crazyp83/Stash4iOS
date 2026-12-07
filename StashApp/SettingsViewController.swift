@@ -2,6 +2,7 @@ import UIKit
 
 protocol SettingsDelegate: AnyObject {
     func settingsDidSave(serverURL: String, apiKey: String)
+    func settingsDidRequestAPIKey()
 }
 
 final class SettingsViewController: UIViewController, UITextFieldDelegate {
@@ -88,8 +89,16 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         debugButton.addTarget(self, action: #selector(openDebug), for: .touchUpInside)
         debugButton.accessibilityLabel = "Debug"
 
+        var getKeyConfig = UIButton.Configuration.tinted()
+        getKeyConfig.title = "Get API key from Stash"
+        getKeyConfig.cornerStyle = .medium
+        getKeyConfig.buttonSize = .large
+        let getKeyButton = UIButton(configuration: getKeyConfig)
+        getKeyButton.addTarget(self, action: #selector(getAPIKeyFromStash), for: .touchUpInside)
+        getKeyButton.accessibilityLabel = "Get API key from Stash"
+
         let footnote = UILabel()
-        footnote.text = "Optional. When you save a key, it is sent on every page, image, and data request. Leave it empty to open the server directly and sign in on the page."
+        footnote.text = "Optional. A key typed here is added to page requests when you are not signed in. Leave it empty to sign in on the page. After you sign in, the app can save the key from your Stash account and keep the page on that server."
         footnote.font = .preferredFont(forTextStyle: .footnote)
         footnote.textColor = .secondaryLabel
         footnote.numberOfLines = 0
@@ -121,6 +130,7 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         let stack = UIStackView(arrangedSubviews: [
             serverGroup,
             keyGroup,
+            getKeyButton,
             footnote,
             trustRow,
             trustWarning,
@@ -195,6 +205,13 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         let hidden = apiKeyTextField.isSecureTextEntry
         revealKeyButton.setImage(UIImage(systemName: hidden ? "eye" : "eye.slash"), for: .normal)
         revealKeyButton.accessibilityLabel = hidden ? "Show API key" : "Hide API key"
+    }
+
+    @objc private func getAPIKeyFromStash() {
+        let delegate = delegate
+        dismiss(animated: true) {
+            delegate?.settingsDidRequestAPIKey()
+        }
     }
 
     @objc private func openDebug() {
@@ -326,6 +343,19 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
 
         let apiKey = apiKeyTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let savedURL = urlTextField.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? url.absoluteString
+        let previousURL = StashSettings.serverURL
+        let previousKey = StashSettings.apiKey
+        let previousOrigin = StashSettings.apiKeyOrigin
+        if previousURL != savedURL {
+            StashSettings.hasSessionCookie = false
+        }
+        if apiKey.isEmpty {
+            StashSettings.apiKeyOrigin = nil
+        } else if apiKey == previousKey && previousOrigin == .account {
+            StashSettings.apiKeyOrigin = .account
+        } else {
+            StashSettings.apiKeyOrigin = .manual
+        }
         StashSettings.trustServerCertificate = trustSwitch.isOn
         delegate?.settingsDidSave(serverURL: savedURL, apiKey: apiKey)
         dismiss(animated: true)
