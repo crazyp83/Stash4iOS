@@ -98,7 +98,7 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         getKeyButton.accessibilityLabel = "Get API key from Stash"
 
         let footnote = UILabel()
-        footnote.text = "Optional. A key typed here is added to page requests when you are not signed in. Leave it empty to sign in on the page. After you sign in, the app can save the key from your Stash account and keep the page on that server."
+        footnote.text = "Optional. Used for Scenes, Performers, and the connection test. The page still opens the server address and keeps your sign-in. After you sign in, Get API key from Stash can save the key from your account."
         footnote.font = .preferredFont(forTextStyle: .footnote)
         footnote.textColor = .secondaryLabel
         footnote.numberOfLines = 0

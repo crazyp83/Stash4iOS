@@ -6,7 +6,6 @@ enum StashSettings {
     static let serverURLKey = "serverURL"
     static let apiKeyKey = "apiKey"
     static let trustServerCertificateKey = "trustServerCertificate"
-    static let bypassProxyKey = "debugBypassProxy"
     static let apiKeyOriginKey = "apiKeyOrigin"
     static let hasSessionCookieKey = "hasSessionCookie"
 
@@ -53,12 +52,6 @@ enum StashSettings {
     static var trustServerCertificate: Bool {
         get { UserDefaults.standard.bool(forKey: trustServerCertificateKey) }
         set { UserDefaults.standard.set(newValue, forKey: trustServerCertificateKey) }
-    }
-
-    /// Debug switch. When on, the page opens the server address directly.
-    static var bypassProxy: Bool {
-        get { UserDefaults.standard.bool(forKey: bypassProxyKey) }
-        set { UserDefaults.standard.set(newValue, forKey: bypassProxyKey) }
     }
 
     /// An http or https address with a host, or nil when the text cannot be loaded.

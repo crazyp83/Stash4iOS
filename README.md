@@ -17,11 +17,11 @@ The address needs `http://` or `https://`. For example, `http://your-server:9999
 
 A Stash server on a home network is often plain HTTP. The app allows that, and iOS asks permission before it uses the local network.
 
-The API key is optional. Leave it empty to sign in on the page. With no key, and with the certificate switch off, the page opens your server address directly. After a password sign-in, the app reads the API key from your Stash account and saves it on this device for Scenes and Performers. The page stays on the server address so the sign-in cookie keeps working. Get API key from Stash, in Settings, does the same thing when you ask. If the server has no key yet, the app asks before it creates one. It does not replace a key that already exists.
+The page always opens the server address you save. The API key is not sent with that page. Leave the key empty and sign in once on the page. The sign-in is remembered on this device. After that, the app reads the API key from your Stash account and uses it for Scenes and Performers. Get API key from Stash, in Settings, does the same thing when you ask. If the server has no key yet, the app asks before it creates one. It does not replace a key that already exists.
 
-A key you type in Settings is added to page requests only when you are not signed in on the page. Turning on **Trust this server's certificate** also uses that on-device proxy, so the switch can apply to the saved server only. The key is not put in the page address.
+A key you type in Settings is used for those same lists and for the connection test. It does not change how the page loads. Turning on **Trust this server's certificate** accepts that server's certificate for the saved address only, in the page and in those requests.
 
-If a page does not finish loading, the app stops the spinner, shows what went wrong, and offers Retry. Debug, on that screen and in Settings, keeps a log of requests, JavaScript console output, and page loads. Run diagnostics compares the server with the proxy. Copy, Share, and Send to Developer send that log. The mail draft goes to the address in the app and does not upload the log anywhere else. API keys and cookies are left out of the log.
+If a page does not finish loading, the app stops the spinner, shows what went wrong, and offers Retry. Debug, on that screen and in Settings, keeps a log of requests, JavaScript console output, and page loads. Run diagnostics checks the server address, the login page, and the scripts and styles it uses. Copy, Share, and Send to Developer send that log. The mail draft goes to the address in the app and does not upload the log anywhere else. API keys and cookies are left out of the log.
 
 If that server uses a self-signed or private certificate, turn on **Trust this server's certificate**. The switch applies only to the address you save, and the screen explains the risk. Leave it off when the server has a normal public certificate. Test Connection uses the switch as it is set, before you save.
 
@@ -60,7 +60,7 @@ The home-screen icon is the image set in `StashApp/Assets.xcassets`.
 ## Project layout
 
 - `StashApp/StashWebViewController.swift` shows the server.
-- `StashApp/StashProxy.swift` adds the saved API key to every request from the page when a key is set.
+- `StashApp/StashTrust.swift` accepts the saved server's certificate when that switch is on.
 - `StashApp/StashDebugViewController.swift` keeps the request log and can mail it to the developer.
 - `StashApp/StashLibraryViewController.swift` lists scenes and performers.
 - `StashApp/SettingsViewController.swift` edits the server, API key, and appearance.
