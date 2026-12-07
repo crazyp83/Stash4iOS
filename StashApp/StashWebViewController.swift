@@ -50,7 +50,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     private func setupWebView() {
         let config = WKWebViewConfiguration()
         // Persistent store so the login cookie survives leaving the page and relaunching.
-        config.websiteDataStore = .default
+        config.websiteDataStore = .default()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         let controller = config.userContentController
