@@ -24,6 +24,10 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>mailto</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Stash connects to the server address you enter, including a Stash server on your home network.</string>
 	<key>NSAppTransportSecurity</key>

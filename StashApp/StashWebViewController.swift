@@ -24,9 +24,16 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     private let loadErrorLabel = UILabel()
     private var loadErrorMessage: String?
     private var loadGeneration = 0
+    private var loadTimeoutItem: DispatchWorkItem?
+    private var navigationGenerations: [ObjectIdentifier: Int] = [:]
+    private var pageProblems: [String] = []
+    private var lastDecideURL = ""
     private var mainFrameHTTPStatus: Int?
+    private static let loadTimeout: TimeInterval = 30
     private static let settingsHandlerName = "settings"
     private static let pullHandlerName = "pullRefresh"
+    private static let consoleHandlerName = "consoleLog"
+    private static let netHandlerName = "netLog"
     private static let gearHiddenKey = "settingsButtonHidden"
     private static let gearAnchorXKey = "settingsButtonAnchorX"
     private static let gearAnchorYKey = "settingsButtonAnchorY"
@@ -38,13 +45,22 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         setupWebView()
         setupSettingsButton()
         setupLoadErrorPanel()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(proxyBypassChanged),
+            name: .stashProxyBypassChanged,
+            object: nil
+        )
         loadContent()
     }
 
     deinit {
+        NotificationCenter.default.removeObserver(self)
         let controller = webView?.configuration.userContentController
         controller?.removeScriptMessageHandler(forName: Self.settingsHandlerName)
         controller?.removeScriptMessageHandler(forName: Self.pullHandlerName)
+        controller?.removeScriptMessageHandler(forName: Self.consoleHandlerName)
+        controller?.removeScriptMessageHandler(forName: Self.netHandlerName)
     }
 
     private func setupWebView() {
@@ -55,8 +71,12 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         config.mediaTypesRequiringUserActionForPlayback = []
         let controller = config.userContentController
         controller.addUserScript(WKUserScript(source: Self.pullScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        controller.add(WeakScriptMessageHandler(target: self), name: Self.settingsHandlerName)
-        controller.add(WeakScriptMessageHandler(target: self), name: Self.pullHandlerName)
+        controller.addUserScript(WKUserScript(source: Self.debugScript, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let bridge = WeakScriptMessageHandler(target: self)
+        controller.add(bridge, name: Self.settingsHandlerName)
+        controller.add(bridge, name: Self.pullHandlerName)
+        controller.add(bridge, name: Self.consoleHandlerName)
+        controller.add(bridge, name: Self.netHandlerName)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = self
@@ -101,11 +121,29 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         retryButton.addTarget(self, action: #selector(retryLoad), for: .touchUpInside)
         retryButton.accessibilityLabel = "Retry"
 
-        let stack = UIStackView(arrangedSubviews: [loadErrorLabel, retryButton])
+        var debugConfig = UIButton.Configuration.tinted()
+        debugConfig.title = "Debug"
+        debugConfig.cornerStyle = .medium
+        let debugButton = UIButton(configuration: debugConfig)
+        debugButton.addTarget(self, action: #selector(openDebug), for: .touchUpInside)
+        debugButton.accessibilityLabel = "Debug"
+
+        var sendConfig = UIButton.Configuration.gray()
+        sendConfig.title = "Send to Developer"
+        sendConfig.cornerStyle = .medium
+        let sendButton = UIButton(configuration: sendConfig)
+        sendButton.addTarget(self, action: #selector(sendDebugLog), for: .touchUpInside)
+        sendButton.accessibilityLabel = "Send to Developer"
+
+        let stack = UIStackView(arrangedSubviews: [loadErrorLabel, retryButton, debugButton, sendButton])
         stack.axis = .vertical
         stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
-        loadErrorPanel.addSubview(stack)
+
+        let scroll = UIScrollView()
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.addSubview(stack)
+        loadErrorPanel.addSubview(scroll)
         view.addSubview(loadErrorPanel)
 
         NSLayoutConstraint.activate([
@@ -114,10 +152,18 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             loadErrorPanel.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             loadErrorPanel.trailingAnchor.constraint(equalTo: view.trailingAnchor),
 
-            stack.centerYAnchor.constraint(equalTo: loadErrorPanel.centerYAnchor),
-            stack.leadingAnchor.constraint(equalTo: loadErrorPanel.safeAreaLayoutGuide.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: loadErrorPanel.safeAreaLayoutGuide.trailingAnchor, constant: -24),
-            retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
+            scroll.topAnchor.constraint(equalTo: loadErrorPanel.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: loadErrorPanel.safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: loadErrorPanel.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: loadErrorPanel.trailingAnchor),
+
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 48),
+            stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -24),
+            stack.leadingAnchor.constraint(equalTo: scroll.frameLayoutGuide.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: scroll.frameLayoutGuide.trailingAnchor, constant: -24),
+            retryButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            debugButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            sendButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44)
         ])
         view.bringSubviewToFront(settingsButton)
     }
@@ -327,14 +373,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             showError("Set a server in Settings first.")
             return
         }
-        StashProxy.shared.update(server: server, apiKey: currentAPIKey)
-        beginPageLoad()
-        do {
-            let local = try StashProxy.shared.localPageURL(for: server, path: path)
-            webView.load(URLRequest(url: local))
-        } catch {
-            showError(error.localizedDescription)
-        }
+        loadServerPage(server: server, path: path, query: nil)
     }
 
     private func showLibrary(_ kind: StashLibraryKind) {
@@ -400,7 +439,9 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     private func beginPageLoad() {
         loadGeneration += 1
         mainFrameHTTPStatus = nil
+        pageProblems.removeAll()
         hideLoadError()
+        armLoadTimeout()
     }
 
     private func loadStashServer(_ urlString: String) {
@@ -410,19 +451,48 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             showError("That server address isn't valid. Use an http or https address.")
             return
         }
+        let components = URLComponents(url: serverURL, resolvingAgainstBaseURL: false)
+        let path = components?.percentEncodedPath ?? "/"
+        loadServerPage(server: serverURL, path: path.isEmpty ? "/" : path, query: components?.percentEncodedQuery)
+    }
 
-        StashProxy.shared.update(server: serverURL, apiKey: currentAPIKey)
+    private func loadServerPage(server: URL, path: String, query: String?) {
+        StashProxy.shared.update(server: server, apiKey: currentAPIKey)
         beginPageLoad()
+        let useProxy = wantsProxy
         do {
-            let localURL = try StashProxy.shared.localPageURL(for: serverURL)
-            webView.load(URLRequest(url: localURL))
+            let url = try pageURL(server: server, path: path, query: query, useProxy: useProxy)
+            var request = URLRequest(url: url)
+            request.cachePolicy = .reloadIgnoringLocalCacheData
+            StashDebugLog.shared.add(.navigation, "load \(useProxy ? "proxy" : "direct") \(StashHTTPFraming.sanitizedURLString(url))")
+            webView.load(request)
         } catch {
+            disarmLoadTimeout()
             endRefreshing()
             showError(error.localizedDescription)
         }
     }
 
+    private var wantsProxy: Bool {
+        StashHTTPFraming.shouldUseProxy(
+            apiKeyIsSet: !(currentAPIKey ?? "").isEmpty,
+            trustCertificate: StashSettings.trustServerCertificate,
+            bypass: StashSettings.bypassProxy
+        )
+    }
+
+    private func pageURL(server: URL, path: String, query: String?, useProxy: Bool) throws -> URL {
+        if useProxy {
+            return try StashProxy.shared.localPageURL(for: server, path: path, query: query)
+        }
+        guard let direct = StashHTTPFraming.directURL(server: server, path: path, query: query) else {
+            throw StashProxy.ProxyError.failedToStart
+        }
+        return direct
+    }
+
     private func showWelcomeScreen() {
+        disarmLoadTimeout()
         mainFrameHTTPStatus = nil
         hideLoadError()
         webView.loadHTMLString(Self.welcomeHTML, baseURL: nil)
@@ -442,21 +512,19 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
         refreshBanner.isHidden = false
         view.bringSubviewToFront(refreshBanner)
         view.bringSubviewToFront(settingsButton)
-        if let url = webView.url, url.scheme == "http" || url.scheme == "https" {
-            if let serverURL = StashSettings.validatedServerURL(from: currentServerURL ?? "") {
-                StashProxy.shared.update(server: serverURL, apiKey: currentAPIKey)
-            }
-            beginPageLoad()
-            webView.reload()
+        guard let serverURL = StashSettings.validatedServerURL(from: currentServerURL ?? "") else {
+            endRefreshing()
             return
         }
-
-        if let serverURL = currentServerURL {
-            loadStashServer(serverURL)
+        if let url = webView.url,
+           let scheme = url.scheme?.lowercased(),
+           scheme == "http" || scheme == "https",
+           let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+            let path = components.percentEncodedPath
+            loadServerPage(server: serverURL, path: path.isEmpty ? "/" : path, query: components.percentEncodedQuery)
             return
         }
-
-        endRefreshing()
+        loadStashServer(currentServerURL ?? "")
     }
 
     private func endRefreshing() {
@@ -470,7 +538,7 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     }
 
     private func showLoadError(_ message: String) {
-        let clipped = message.count > 300 ? String(message.prefix(300)) : message
+        let clipped = message.count > 800 ? String(message.prefix(800)) : message
         loadErrorMessage = clipped
         loadErrorLabel.text = clipped
         guard screen == .web else { return }
@@ -491,6 +559,71 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             loadStashServer(serverURL)
         } else {
             showWelcomeScreen()
+        }
+    }
+
+    @objc private func openDebug() {
+        guard presentedViewController == nil else { return }
+        let debug = StashDebugViewController()
+        let nav = UINavigationController(rootViewController: debug)
+        present(nav, animated: true)
+    }
+
+    @objc private func sendDebugLog() {
+        guard presentedViewController == nil else { return }
+        StashDebugMail.shared.present(from: self)
+    }
+
+    @objc private func proxyBypassChanged() {
+        guard let serverURL = currentServerURL else { return }
+        loadStashServer(serverURL)
+    }
+
+    private func armLoadTimeout() {
+        loadTimeoutItem?.cancel()
+        let generation = loadGeneration
+        let item = DispatchWorkItem { [weak self] in
+            self?.loadTimedOut(generation: generation)
+        }
+        loadTimeoutItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.loadTimeout, execute: item)
+    }
+
+    private func disarmLoadTimeout() {
+        loadTimeoutItem?.cancel()
+        loadTimeoutItem = nil
+    }
+
+    private func loadTimedOut(generation: Int) {
+        guard generation == loadGeneration else { return }
+        var lines = ["The page didn't finish loading."]
+        lines.append(contentsOf: pageProblems.suffix(4))
+        let message = lines.joined(separator: "\n")
+        StashDebugLog.shared.add(.error, message, isError: true)
+        endRefreshing()
+        showLoadError(message)
+        webView?.stopLoading()
+    }
+
+    private func notePageProblem(_ text: String) {
+        let line = text.count > 180 ? String(text.prefix(180)) : text
+        pageProblems.append(line)
+        if pageProblems.count > 8 {
+            pageProblems.removeFirst(pageProblems.count - 8)
+        }
+    }
+
+    private func navigationGeneration(_ navigation: WKNavigation?) -> Int? {
+        guard let navigation else { return nil }
+        return navigationGenerations[ObjectIdentifier(navigation)]
+    }
+
+    private func rememberNavigation(_ navigation: WKNavigation?) {
+        guard let navigation else { return }
+        navigationGenerations[ObjectIdentifier(navigation)] = loadGeneration
+        if navigationGenerations.count > 30 {
+            navigationGenerations.removeAll()
+            navigationGenerations[ObjectIdentifier(navigation)] = loadGeneration
         }
     }
 
@@ -523,19 +656,78 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
             refreshWebView()
             return
         }
+        if message.name == Self.consoleHandlerName {
+            handleConsole(message.body)
+            return
+        }
+        if message.name == Self.netHandlerName {
+            handleNetLog(message.body)
+            return
+        }
         guard message.name == Self.settingsHandlerName else { return }
         openSettings()
     }
 
-    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        if navigationResponse.isForMainFrame, let http = navigationResponse.response as? HTTPURLResponse {
-            mainFrameHTTPStatus = http.statusCode
+    func webView(
+        _ webView: WKWebView,
+        decidePolicyFor navigationAction: WKNavigationAction,
+        decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+    ) {
+        if let url = navigationAction.request.url {
+            lastDecideURL = StashHTTPFraming.sanitizedURLString(url)
+            StashDebugLog.shared.add(.navigation, "decide \(lastDecideURL)")
+        }
+        let isMain = navigationAction.targetFrame?.isMainFrame ?? true
+        guard isMain,
+              let url = navigationAction.request.url,
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let server = StashSettings.validatedServerURL(from: currentServerURL ?? "") else {
+            decisionHandler(.allow)
+            return
+        }
+        if wantsProxy, StashHTTPFraming.isSameServer(url, server), !StashHTTPFraming.isLoopback(url) {
+            decisionHandler(.cancel)
+            let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let path = components?.percentEncodedPath ?? "/"
+            loadServerPage(server: server, path: path.isEmpty ? "/" : path, query: components?.percentEncodedQuery)
+            return
         }
         decisionHandler(.allow)
     }
 
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if let http = navigationResponse.response as? HTTPURLResponse {
+            let frame = navigationResponse.isForMainFrame ? "main" : "frame"
+            let address = http.url.map { StashHTTPFraming.sanitizedURLString($0) } ?? ""
+            StashDebugLog.shared.add(.navigation, "response \(frame) \(http.statusCode) \(address)")
+            if navigationResponse.isForMainFrame {
+                mainFrameHTTPStatus = http.statusCode
+            }
+        }
+        decisionHandler(.allow)
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        rememberNavigation(navigation)
+        StashDebugLog.shared.add(.navigation, "didStart \(lastDecideURL)")
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        let address = webView.url.map { StashHTTPFraming.sanitizedURLString($0) } ?? ""
+        StashDebugLog.shared.add(.navigation, "didCommit \(address)")
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        let finishedGeneration = navigationGeneration(navigation)
+        if let navigation {
+            navigationGenerations.removeValue(forKey: ObjectIdentifier(navigation))
+        }
+        guard finishedGeneration == loadGeneration else { return }
+        disarmLoadTimeout()
         endRefreshing()
+        let address = webView.url.map { StashHTTPFraming.sanitizedURLString($0) } ?? ""
+        StashDebugLog.shared.add(.navigation, "didFinish \(address)")
         guard let scheme = webView.url?.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             return
         }
@@ -559,21 +751,132 @@ final class StashWebViewController: UIViewController, WKNavigationDelegate, Sett
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-        endRefreshing()
-        guard !Self.isBenignNavigationError(error) else { return }
-        showLoadError(error.localizedDescription)
+        finishFailed(navigation, error: error)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finishFailed(navigation, error: error)
+    }
+
+    private func finishFailed(_ navigation: WKNavigation!, error: Error) {
+        let generation = navigationGeneration(navigation)
+        navigationGenerations.removeValue(forKey: ObjectIdentifier(navigation))
+        guard generation == loadGeneration else { return }
+        disarmLoadTimeout()
         endRefreshing()
-        guard !Self.isBenignNavigationError(error) else { return }
+        if Self.isBenignNavigationError(error) {
+            StashDebugLog.shared.add(.navigation, "didFail cancelled")
+            return
+        }
+        StashDebugLog.shared.add(.navigation, "didFail \(error.localizedDescription)", isError: true)
         showLoadError(error.localizedDescription)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        disarmLoadTimeout()
         endRefreshing()
+        StashDebugLog.shared.add(.navigation, "processTerminated", isError: true)
         showLoadError("The page stopped. Try again.")
     }
+
+    private func handleConsole(_ body: Any) {
+        guard let payload = body as? [String: Any] else { return }
+        let level = payload["level"] as? String ?? "log"
+        let text = payload["message"] as? String ?? ""
+        let failed = level == "error"
+        StashDebugLog.shared.add(.console, "\(level) \(text)", isError: failed)
+        if failed {
+            notePageProblem(text)
+        }
+    }
+
+    private func handleNetLog(_ body: Any) {
+        guard let payload = body as? [String: Any] else { return }
+        let name = payload["name"] as? String ?? ""
+        let kind = payload["kind"] as? String ?? "resource"
+        let status = Self.number(payload["status"])
+        let received = Self.number(payload["received"])
+        let decoded = Self.number(payload["decoded"])
+        let duration = Self.number(payload["duration"])
+        let statusText = status > 0 ? "\(status)" : "?"
+        let line = "page \(kind) \(name) -> \(statusText) received=\(received) decoded=\(decoded) \(duration)ms"
+        let failed = status >= 400
+        StashDebugLog.shared.add(.request, line, isError: failed)
+        if failed {
+            notePageProblem("Resource HTTP \(status): \(name)")
+        }
+    }
+
+    private static func number(_ value: Any?) -> Int {
+        if let number = value as? NSNumber { return number.intValue }
+        if let number = value as? Int { return number }
+        if let number = value as? Double { return Int(number) }
+        return 0
+    }
+
+    private static let debugScript = """
+    (function() {
+      if (window.__stashDebug) return;
+      window.__stashDebug = true;
+      function text(value) {
+        if (value == null) return "";
+        if (typeof value === "string") return value;
+        try { return JSON.stringify(value); } catch (e) { return String(value); }
+      }
+      function send(level, message) {
+        try {
+          window.webkit.messageHandlers.consoleLog.postMessage({level: level, message: String(message)});
+        } catch (e) {}
+      }
+      ["log", "warn", "error"].forEach(function(level) {
+        var original = console[level];
+        console[level] = function() {
+          var parts = [];
+          for (var i = 0; i < arguments.length; i++) parts.push(text(arguments[i]));
+          send(level, parts.join(" "));
+          if (original) {
+            try { original.apply(console, arguments); } catch (e) {}
+          }
+        };
+      });
+      window.addEventListener("error", function(event) {
+        var target = event.target;
+        if (target && target !== window) {
+          var url = target.src || target.href || "";
+          send("error", "Resource failed: " + (target.tagName || "resource") + " " + url);
+          return;
+        }
+        send("error", "Uncaught: " + (event.message || "error") + " " + (event.filename || "") + ":" + (event.lineno || 0));
+      }, true);
+      window.addEventListener("unhandledrejection", function(event) {
+        var reason = event.reason;
+        var message = reason && reason.message ? reason.message : text(reason);
+        send("error", "Unhandled rejection: " + message);
+      });
+      if (window.PerformanceObserver) {
+        try {
+          var observer = new PerformanceObserver(function(list) {
+            var entries = list.getEntries();
+            for (var i = 0; i < entries.length; i++) {
+              var entry = entries[i];
+              if (!entry.name || entry.entryType !== "resource") continue;
+              try {
+                window.webkit.messageHandlers.netLog.postMessage({
+                  name: String(entry.name),
+                  kind: String(entry.initiatorType || "resource"),
+                  duration: entry.duration || 0,
+                  received: entry.transferSize || 0,
+                  decoded: entry.decodedBodySize || 0,
+                  status: (typeof entry.responseStatus === "number") ? entry.responseStatus : 0
+                });
+              } catch (e) {}
+            }
+          });
+          observer.observe({type: "resource", buffered: true});
+        } catch (e) {}
+      }
+    })();
+    """
 
     private static let pullScript = """
     (function() {
