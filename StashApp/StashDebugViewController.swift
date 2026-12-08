@@ -29,7 +29,7 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
             "iOS: \(UIDevice.current.systemVersion)",
             "Device: \(deviceModel())",
             "Server: \(StashHTTPFraming.serverHost(from: StashSettings.serverURL))",
-            "Page: direct",
+            "UI: native",
             "Last error: \(StashDebugLog.shared.lastErrorText)"
         ].joined(separator: "\n")
     }
@@ -125,6 +125,7 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
 }
 
 final class StashDebugViewController: UIViewController {
+    var prefersCloseButton = true
     private let statusLabel = UILabel()
     private let diagButton = UIButton(type: .system)
     private let logView = UITextView()
@@ -145,7 +146,7 @@ final class StashDebugViewController: UIViewController {
         super.viewDidLoad()
         title = "Debug"
         view.backgroundColor = .systemBackground
-        if navigationController?.viewControllers.first == self {
+        if prefersCloseButton, navigationController?.viewControllers.first == self {
             navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
         }
         setup()
@@ -224,7 +225,7 @@ final class StashDebugViewController: UIViewController {
     }
 
     private func updateStatus() {
-        statusLabel.text = "The page opens the server directly. The API key is used for Scenes, Performers, and diagnostics."
+        statusLabel.text = "Native screens talk to the server directly. There is no web view. The API key and session cookie are used for GraphQL, images, playback, and diagnostics."
     }
 
     @objc private func close() {
@@ -274,14 +275,16 @@ final class StashDebugViewController: UIViewController {
                 guard let self, self.diagnosticGeneration == generation else { return }
                 self.checkPage(server: server, path: login.path, query: nil, label: "GET \(login.path)") { [weak self] in
                     guard let self, self.diagnosticGeneration == generation else { return }
-                    self.checkGraphQL(server: server) { [weak self] in
-                        guard let self, self.diagnosticGeneration == generation else { return }
-                        self.checkAssets(server: server) { [weak self] in
-                            guard let self, self.diagnosticGeneration == generation else { return }
-                            StashDebugLog.shared.add(.diagnostic, "diagnostics finished")
-                            self.setDiagnosing(false)
-                        }
+                self.checkGraphQL(server: server) { [weak self] in
+                    guard let self, self.diagnosticGeneration == generation else { return }
+                    Task {
+                        let (line, failed) = await StashClient.shared.probeWebSocket()
+                        guard self.diagnosticGeneration == generation else { return }
+                        StashDebugLog.shared.add(.diagnostic, line, isError: failed)
+                        StashDebugLog.shared.add(.diagnostic, "diagnostics finished")
+                        self.setDiagnosing(false)
                     }
+                }
                 }
             }
         }
@@ -429,7 +432,7 @@ final class StashDebugViewController: UIViewController {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
         }
-        if let apiKey = StashSettings.apiKey, !apiKey.isEmpty, !StashHTTPFraming.isLoopback(url) {
+        if let apiKey = StashSettings.apiKey, !apiKey.isEmpty {
             request.setValue(apiKey, forHTTPHeaderField: "ApiKey")
         }
         let probe = PageProbe()
@@ -536,7 +539,8 @@ private final class PageProbe: NSObject, URLSessionDataDelegate {
         self.server = server
         self.allowUntrusted = allowUntrusted
         self.completion = completion
-        let configuration = URLSessionConfiguration.ephemeral
+        let configuration = URLSessionConfiguration.default
+        configuration.httpCookieStorage = HTTPCookieStorage.shared
         configuration.timeoutIntervalForRequest = 15
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.waitsForConnectivity = false
