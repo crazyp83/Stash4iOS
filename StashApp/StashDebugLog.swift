@@ -1,9 +1,5 @@
 import Foundation
 
-extension Notification.Name {
-    static let stashProxyBypassChanged = Notification.Name("stashProxyBypassChanged")
-}
-
 /// In-memory log for the debug screen. Capped so a long session cannot grow without bound.
 final class StashDebugLog {
     static let shared = StashDebugLog()

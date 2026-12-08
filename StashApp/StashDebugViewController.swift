@@ -24,17 +24,12 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
     static func summary() -> String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
-        let proxy = StashHTTPFraming.shouldUseProxy(
-            apiKeyIsSet: StashSettings.apiKey != nil,
-            trustCertificate: StashSettings.trustServerCertificate,
-            bypass: StashSettings.bypassProxy
-        )
         return [
             "App: Stash4iOS \(version) (\(build))",
             "iOS: \(UIDevice.current.systemVersion)",
             "Device: \(deviceModel())",
             "Server: \(StashHTTPFraming.serverHost(from: StashSettings.serverURL))",
-            "Proxy: \(proxy ? "on" : "off")",
+            "Page: direct",
             "Last error: \(StashDebugLog.shared.lastErrorText)"
         ].joined(separator: "\n")
     }
@@ -131,7 +126,6 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
 
 final class StashDebugViewController: UIViewController {
     private let statusLabel = UILabel()
-    private let bypassSwitch = UISwitch()
     private let diagButton = UIButton(type: .system)
     private let logView = UITextView()
     private var diagnosticGeneration = 0
@@ -167,27 +161,6 @@ final class StashDebugViewController: UIViewController {
         statusLabel.numberOfLines = 0
         statusLabel.adjustsFontForContentSizeCategory = true
 
-        let bypassTitle = UILabel()
-        bypassTitle.text = "Bypass proxy"
-        bypassTitle.font = .preferredFont(forTextStyle: .body)
-        bypassTitle.numberOfLines = 0
-        bypassTitle.adjustsFontForContentSizeCategory = true
-        bypassSwitch.isOn = StashSettings.bypassProxy
-        bypassSwitch.accessibilityLabel = "Bypass proxy"
-        bypassSwitch.addTarget(self, action: #selector(bypassChanged), for: .valueChanged)
-        let bypassRow = UIStackView(arrangedSubviews: [bypassTitle, bypassSwitch])
-        bypassRow.axis = .horizontal
-        bypassRow.alignment = .center
-        bypassRow.spacing = 12
-        bypassTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-
-        let bypassNote = UILabel()
-        bypassNote.text = "Load the server address directly, even when an API key or the certificate switch would use the on-device proxy."
-        bypassNote.font = .preferredFont(forTextStyle: .footnote)
-        bypassNote.textColor = .secondaryLabel
-        bypassNote.numberOfLines = 0
-        bypassNote.adjustsFontForContentSizeCategory = true
-
         diagButton.addTarget(self, action: #selector(runDiagnostics), for: .touchUpInside)
         style(diagButton, title: "Run diagnostics", kind: .tinted)
         let copyButton = UIButton(type: .system)
@@ -210,11 +183,10 @@ final class StashDebugViewController: UIViewController {
         logView.accessibilityLabel = "Debug log"
 
         let controls = UIStackView(arrangedSubviews: [
-            statusLabel, bypassRow, bypassNote, diagButton, copyButton, shareButton, sendButton
+            statusLabel, diagButton, copyButton, shareButton, sendButton
         ])
         controls.axis = .vertical
         controls.spacing = 12
-        controls.setCustomSpacing(4, after: bypassRow)
         controls.translatesAutoresizingMaskIntoConstraints = false
         logView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(controls)
@@ -252,21 +224,7 @@ final class StashDebugViewController: UIViewController {
     }
 
     private func updateStatus() {
-        let proxy = StashHTTPFraming.shouldUseProxy(
-            apiKeyIsSet: StashSettings.apiKey != nil,
-            trustCertificate: StashSettings.trustServerCertificate,
-            bypass: bypassSwitch.isOn
-        )
-        statusLabel.text = proxy
-            ? "Page loads go through the on-device proxy."
-            : "Page loads open the server directly."
-    }
-
-    @objc private func bypassChanged() {
-        StashSettings.bypassProxy = bypassSwitch.isOn
-        updateStatus()
-        StashDebugLog.shared.add(.navigation, "bypass proxy \(bypassSwitch.isOn ? "on" : "off")")
-        NotificationCenter.default.post(name: .stashProxyBypassChanged, object: nil)
+        statusLabel.text = "The page opens the server directly. The API key is used for Scenes, Performers, and diagnostics."
     }
 
     @objc private func close() {
@@ -306,7 +264,6 @@ final class StashDebugViewController: UIViewController {
         pageHTML = ""
         assetScore = 0
         setDiagnosing(true)
-        StashProxy.shared.update(server: server, apiKey: StashSettings.apiKey)
         StashDebugLog.shared.add(.diagnostic, "diagnostics started")
         let generation = diagnosticGeneration
         let root = Self.rooted("/", server: server)
@@ -349,7 +306,7 @@ final class StashDebugViewController: UIViewController {
         let connection = NWConnection(
             host: NWEndpoint.Host(host),
             port: port,
-            using: StashProxy.shared.upstreamParameters(server: server)
+            using: StashTrust.parameters(server: server, allowUntrusted: StashSettings.trustServerCertificate)
         )
         let gate = Gate()
         let finish: (String, Bool) -> Void = { line, failed in
@@ -456,33 +413,9 @@ final class StashDebugViewController: UIViewController {
         }
         fetch(directURL, method: method, body: body, server: server) { [weak self] direct in
             guard let self else { return }
-            let (directLine, _) = self.describe("\(label) direct", direct)
-            StashDebugLog.shared.add(.diagnostic, directLine, isError: directLine.hasPrefix("FAIL"))
-            let local: URL
-            do {
-                local = try StashProxy.shared.localPageURL(for: server, path: path, query: query)
-            } catch {
-                StashDebugLog.shared.add(.diagnostic, "FAIL \(label) proxy \(error.localizedDescription)", isError: true)
-                done(direct)
-                return
-            }
-            self.fetch(local, method: method, body: body, server: server) { [weak self] proxy in
-                guard let self else { return }
-                let (proxyLine, _) = self.describe("\(label) proxy", proxy)
-                StashDebugLog.shared.add(.diagnostic, proxyLine, isError: proxyLine.hasPrefix("FAIL"))
-                if direct.truncated || proxy.truncated {
-                    StashDebugLog.shared.add(.diagnostic, "FAIL \(label) body too large to compare", isError: true)
-                } else if direct.bytes == proxy.bytes && direct.error == nil && proxy.error == nil {
-                    StashDebugLog.shared.add(.diagnostic, "PASS \(label) sizes match \(direct.bytes)")
-                } else {
-                    StashDebugLog.shared.add(
-                        .diagnostic,
-                        "FAIL \(label) sizes direct=\(direct.bytes) proxy=\(proxy.bytes)",
-                        isError: true
-                    )
-                }
-                done(direct)
-            }
+            let (line, _) = self.describe(label, direct)
+            StashDebugLog.shared.add(.diagnostic, line, isError: line.hasPrefix("FAIL"))
+            done(direct)
         }
     }
 

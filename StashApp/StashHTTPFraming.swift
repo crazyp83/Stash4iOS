@@ -1,25 +1,60 @@
 import Foundation
 
-/// HTTP framing for the on-device proxy, plus the rules for when a page
-/// should skip that proxy. Kept free of Network and UIKit so tests can run it.
+/// URL and GraphQL helpers that do not depend on Network or UIKit.
 public enum StashHTTPFraming {
-    public struct ProxiedResponse {
-        public var head: String
-        public var body: Data
+    public struct StashGraphQLError: Error, Equatable {
+        public let message: String
     }
 
-    public enum FramingError: Error, Equatable {
-        case badChunk
+    /// Stash stores the password sign-in in a cookie named `session`.
+    public static func isSessionCookie(name: String, domain: String, server: URL) -> Bool {
+        guard name == "session" else { return false }
+        let host = server.host?.lowercased() ?? ""
+        guard !host.isEmpty else { return false }
+        let cookieHost = domain.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        return host == cookieHost
     }
 
-    /// Direct loads are the normal path. The proxy exists to attach an API key,
-    /// and to accept one saved server's certificate when that switch is on.
-    /// Bypass always wins so the debug screen can compare the two paths.
-    public static func shouldUseProxy(apiKeyIsSet: Bool, trustCertificate: Bool, bypass: Bool) -> Bool {
-        if bypass { return false }
-        if apiKeyIsSet { return true }
-        if trustCertificate { return true }
-        return false
+    public static let readAPIKeyQuery = "{ configuration { general { apiKey } } }"
+    /// Empty input only. `clear: true` would delete the key other clients already use.
+    public static let generateAPIKeyMutation = "mutation { generateAPIKey(input: {}) }"
+
+    /// The key from `configuration { general { apiKey } }`, or a failure message with no secret.
+    public static func configurationAPIKey(from body: Data) -> Result<String, StashGraphQLError> {
+        graphqlString(from: body, path: ["configuration", "general", "apiKey"])
+    }
+
+    /// The key returned by `generateAPIKey`.
+    public static func generatedAPIKey(from body: Data) -> Result<String, StashGraphQLError> {
+        graphqlString(from: body, path: ["generateAPIKey"])
+    }
+
+    private static func graphqlString(from body: Data, path: [String]) -> Result<String, StashGraphQLError> {
+        guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
+            return .failure(StashGraphQLError(message: "Stash did not return JSON."))
+        }
+        if let data = json["data"] as? [String: Any] {
+            var current: Any = data
+            var found = true
+            for name in path {
+                guard let object = current as? [String: Any], let next = object[name] else {
+                    found = false
+                    break
+                }
+                current = next
+            }
+            if found {
+                if let text = current as? String { return .success(text) }
+                if current is NSNull { return .success("") }
+                return .failure(StashGraphQLError(message: "Stash returned an unexpected API key value."))
+            }
+        }
+        if let errors = json["errors"] as? [[String: Any]],
+           let message = errors.first?["message"] as? String,
+           !message.isEmpty {
+            return .failure(StashGraphQLError(message: redact(message)))
+        }
+        return .failure(StashGraphQLError(message: "Stash did not return an API key."))
     }
 
     public static func isLoopback(_ url: URL) -> Bool {
@@ -60,151 +95,6 @@ public enum StashHTTPFraming {
             return "not set"
         }
         return host
-    }
-
-    public static func reasonPhrase(_ status: Int) -> String {
-        switch status {
-        case 200: return "OK"
-        case 201: return "Created"
-        case 204: return "No Content"
-        case 206: return "Partial Content"
-        case 301: return "Moved Permanently"
-        case 302: return "Found"
-        case 303: return "See Other"
-        case 304: return "Not Modified"
-        case 307: return "Temporary Redirect"
-        case 308: return "Permanent Redirect"
-        case 400: return "Bad Request"
-        case 401: return "Unauthorized"
-        case 403: return "Forbidden"
-        case 404: return "Not Found"
-        case 405: return "Method Not Allowed"
-        case 408: return "Request Timeout"
-        case 411: return "Length Required"
-        case 413: return "Payload Too Large"
-        case 431: return "Request Header Fields Too Large"
-        case 500: return "Internal Server Error"
-        case 502: return "Bad Gateway"
-        case 503: return "Service Unavailable"
-        case 504: return "Gateway Timeout"
-        default: return "Status"
-        }
-    }
-
-    /// Video and audio are streamed with the upstream length so playback can seek.
-    /// Everything else is buffered so the web view gets the decoded length.
-    public static func shouldStream(contentType: String?) -> Bool {
-        let type = contentType?.lowercased() ?? ""
-        return type.hasPrefix("video/") || type.hasPrefix("audio/")
-    }
-
-    public static func chunk(_ data: Data) -> Data {
-        var out = Data("\(String(data.count, radix: 16))\r\n".utf8)
-        out.append(data)
-        out.append(Data([13, 10]))
-        return out
-    }
-
-    public static func encodeChunked(_ data: Data, chunkSize: Int = 32 * 1024) -> Data {
-        let size = max(1, chunkSize)
-        var out = Data()
-        var offset = 0
-        while offset < data.count {
-            let end = min(offset + size, data.count)
-            out.append(chunk(Data(data[offset..<end])))
-            offset = end
-        }
-        out.append(Data("0\r\n\r\n".utf8))
-        return out
-    }
-
-    public static func decodeChunked(_ data: Data) throws -> Data {
-        let crlf = Data([13, 10])
-        var index = 0
-        var out = Data()
-        while index < data.count {
-            guard let lineEnd = data.range(of: crlf, in: index..<data.count) else {
-                throw FramingError.badChunk
-            }
-            let line = String(data: data.subdata(in: index..<lineEnd.lowerBound), encoding: .ascii) ?? ""
-            let hex = line.split(separator: ";", maxSplits: 1).first
-                .map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
-            guard let size = Int(hex, radix: 16), size >= 0 else { throw FramingError.badChunk }
-            var cursor = lineEnd.upperBound
-            if size == 0 { break }
-            guard cursor + size <= data.count else { throw FramingError.badChunk }
-            out.append(data.subdata(in: cursor..<(cursor + size)))
-            cursor += size
-            guard cursor + 2 <= data.count else { throw FramingError.badChunk }
-            guard data.subdata(in: cursor..<(cursor + 2)) == crlf else { throw FramingError.badChunk }
-            index = cursor + 2
-        }
-        return out
-    }
-
-    /// URLSession decodes gzip, but `expectedContentLength` stays the compressed
-    /// size. Writing that shorter length, or a chunked body the web view never
-    /// sees end, leaves the load unfinished. This writes the bytes we actually
-    /// have, with a Content-Length that matches them.
-    public static func bufferedResponse(
-        status: Int,
-        headers: [(String, String)],
-        body: Data,
-        networkBytes: Int
-    ) -> ProxiedResponse {
-        let encoding = headerValue("Content-Encoding", in: headers)?.lowercased() ?? ""
-        let gzipMagic = body.count >= 2 && body[body.startIndex] == 0x1f && body[body.startIndex + 1] == 0x8b
-        let declared = encoding.contains("gzip") || encoding.contains("br") || encoding.contains("deflate")
-        let stillEncoded: Bool
-        if encoding.contains("gzip") && gzipMagic {
-            stillEncoded = true
-        } else if declared && networkBytes == body.count {
-            stillEncoded = true
-        } else {
-            stillEncoded = false
-        }
-
-        let drop: Set<String> = [
-            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-            "trailer", "transfer-encoding", "upgrade", "content-length", "content-encoding"
-        ]
-        var lines = ["HTTP/1.1 \(status) \(reasonPhrase(status))"]
-        for (name, value) in headers {
-            if drop.contains(name.lowercased()) { continue }
-            lines.append("\(name): \(safe(value))")
-        }
-        if stillEncoded && !encoding.isEmpty {
-            lines.append("Content-Encoding: \(safe(headerValue("Content-Encoding", in: headers) ?? encoding))")
-        }
-        lines.append("Content-Length: \(body.count)")
-        lines.append("Connection: close")
-        let head = lines.joined(separator: "\r\n") + "\r\n\r\n"
-        return ProxiedResponse(head: head, body: body)
-    }
-
-    /// The page is http://127.0.0.1 when it goes through the proxy. A Secure
-    /// cookie, or one pinned to the real host, is dropped and the login does not stick.
-    public static func rewriteCookie(_ raw: String) -> String {
-        let parts = raw.split(separator: ";", omittingEmptySubsequences: false).map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines)
-        }.filter { !$0.isEmpty }
-        guard let first = parts.first else { return raw }
-        var kept = [String(first)]
-        var sameSiteNone = false
-        for part in parts.dropFirst() {
-            let lower = part.lowercased()
-            if lower == "secure" { continue }
-            if lower.hasPrefix("domain=") { continue }
-            if lower.hasPrefix("samesite=") && lower.contains("none") {
-                sameSiteNone = true
-                continue
-            }
-            kept.append(String(part))
-        }
-        if sameSiteNone {
-            kept.append("SameSite=Lax")
-        }
-        return kept.joined(separator: "; ")
     }
 
     public static func redact(_ text: String) -> String {
@@ -283,11 +173,4 @@ public enum StashHTTPFraming {
         return String(text[capture])
     }
 
-    private static func headerValue(_ name: String, in headers: [(String, String)]) -> String? {
-        headers.first { $0.0.caseInsensitiveCompare(name) == .orderedSame }?.1
-    }
-
-    private static func safe(_ value: String) -> String {
-        value.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
-    }
 }
