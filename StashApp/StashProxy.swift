@@ -36,6 +36,15 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         var task: URLSessionTask?
         /// A redirect was already written to the client. Ignore the decoded body and the cancel that follows.
         var bodySuppressed = false
+        var streaming = false
+        var buffered = Data()
+        var overflow = false
+        var pendingResponse: HTTPURLResponse?
+        var started = Date()
+        var method = "GET"
+        var url = ""
+        var decodedBytes = 0
+        var watching = false
 
         init(connection: NWConnection) {
             self.connection = connection
@@ -52,6 +61,7 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
     private var clients: [ObjectIdentifier: ProxyClient] = [:]
 
     private let maxRequestBody = 32 * 1024 * 1024
+    private let maxBufferedBody = 32 * 1024 * 1024
 
     private override init() {
         super.init()
@@ -78,7 +88,7 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         try localPageURL(for: server, path: path, query: nil)
     }
 
-    private func localPageURL(for server: URL, path: String, query: String?) throws -> URL {
+    func localPageURL(for server: URL, path: String, query: String?) throws -> URL {
         let port = try ensureStarted()
         guard let url = makeLocalURL(port: port, path: path, query: query) else {
             throw ProxyError.failedToStart
@@ -211,8 +221,9 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         request.httpMethod = method
         request.httpBody = body.isEmpty ? nil : body
         // Leave Accept-Encoding off this request. URLSession adds gzip itself and
-        // decodes the body. Setting the header here would skip that decode, and the
-        // bytes below would no longer match a stripped Content-Encoding.
+        // decodes the body. The response writer then sets Content-Length to the
+        // decoded byte count. Announcing the compressed length, or ending the
+        // body with a chunk the web view never sees, leaves the load unfinished.
         let blocked: Set<String> = [
             "connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization",
             "te", "trailer", "transfer-encoding", "upgrade", "host", "content-length", "apikey", "accept-encoding"
@@ -225,6 +236,9 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         }
 
         let tunnel = Tunnel(connection: client)
+        tunnel.method = method
+        tunnel.url = StashHTTPFraming.sanitizedURLString(upstream)
+        tunnel.started = Date()
         let task = session.dataTask(with: request)
         tunnel.task = task
         tunnels[task.taskIdentifier] = tunnel
@@ -232,6 +246,10 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
     }
 
     private func bridgeWebSocket(client: NWConnection, server: URL, method: String, target: String, headers: [(String, String)], leftover: Data) {
+        let pieces = splitTarget(target)
+        if let upstream = makeUpstreamURL(server: server, path: pieces.path, query: pieces.query) {
+            StashDebugLog.shared.add(.request, "proxy WEBSOCKET \(method) \(StashHTTPFraming.sanitizedURLString(upstream))")
+        }
         guard let host = server.host else {
             client.cancel()
             return
@@ -338,42 +356,18 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         headers.first { $0.0.caseInsensitiveCompare(name) == .orderedSame }?.1
     }
 
+    /// Redirects and media are written as the bytes arrive. HTML, scripts, and
+    /// styles are buffered in `didComplete` so Content-Length matches the decoded body.
     private func writeHead(_ response: HTTPURLResponse, tunnel: Tunnel, emptyBody: Bool = false) {
         let status = response.statusCode
-        let reason = HTTPURLResponse.localizedString(forStatusCode: status).capitalized
-        var lines = ["HTTP/1.1 \(status) \(reason)"]
-        let drop: Set<String> = [
-            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
-            "trailer", "transfer-encoding", "upgrade", "content-length", "content-encoding"
-        ]
-        let server = currentConfig().server
-        let port = currentPort()
-        response.allHeaderFields.forEach { key, value in
-            guard let name = key as? String else { return }
-            if drop.contains(name.lowercased()) { return }
-            if name.caseInsensitiveCompare("Location") == .orderedSame, let text = value as? String, let server, let port {
-                lines.append("Location: \(rewriteLocation(text, server: server, port: port))")
-                return
-            }
-            if name.caseInsensitiveCompare("Set-Cookie") == .orderedSame {
-                for cookie in headerStrings(value) {
-                    lines.append("Set-Cookie: \(rewriteProxyCookie(cookie))")
-                }
-                return
-            }
-            guard let text = value as? String else { return }
-            lines.append("\(name): \(text)")
+        var lines = ["HTTP/1.1 \(status) \(StashHTTPFraming.reasonPhrase(status))"]
+        for (name, value) in proxyHeaderFields(response, dropEncoding: emptyBody) {
+            let safe = value.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+            lines.append("\(name): \(safe)")
         }
         if emptyBody {
             lines.append("Content-Length: 0")
             tunnel.chunked = false
-        } else if shouldUseChunkedTransfer(response) {
-            // URLSession decodes gzip before giving us the bytes, but
-            // expectedContentLength stays the compressed size. Announcing that
-            // shorter length makes the web view stop early. Login HTML and the
-            // Stash scripts then arrive cut off, and the screen stays blank.
-            lines.append("Transfer-Encoding: chunked")
-            tunnel.chunked = true
         } else if response.expectedContentLength >= 0 {
             lines.append("Content-Length: \(response.expectedContentLength)")
             tunnel.chunked = false
@@ -387,53 +381,32 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         enqueue(head, on: tunnel, finishes: false)
     }
 
-    /// Text responses are the ones URLSession may have decoded. Video and ranged
-    /// media keep Content-Length so playback can seek.
-    private func shouldUseChunkedTransfer(_ response: HTTPURLResponse) -> Bool {
-        let encoding = response.value(forHTTPHeaderField: "Content-Encoding")?.lowercased() ?? ""
-        if encoding.contains("gzip") || encoding.contains("deflate") || encoding.contains("br") {
-            return true
-        }
-        if response.expectedContentLength < 0 {
-            return true
-        }
-        let type = response.value(forHTTPHeaderField: "Content-Type")?.lowercased() ?? ""
-        if type.hasPrefix("video/") || type.hasPrefix("audio/") {
-            return false
-        }
-        if type.hasPrefix("text/")
-            || type.contains("javascript")
-            || type.contains("json")
-            || type.contains("xml")
-            || type.contains("svg") {
-            return true
-        }
-        return false
-    }
-
-    /// The page is http://127.0.0.1. A Secure cookie, or one pinned to the real
-    /// host name, is dropped by the web view and the login does not stick.
-    private func rewriteProxyCookie(_ raw: String) -> String {
-        let parts = raw.split(separator: ";", omittingEmptySubsequences: false).map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines)
-        }.filter { !$0.isEmpty }
-        guard let first = parts.first else { return raw }
-        var kept = [first]
-        var sameSiteNone = false
-        for part in parts.dropFirst() {
-            let lower = part.lowercased()
-            if lower == "secure" { continue }
-            if lower.hasPrefix("domain=") { continue }
-            if lower.hasPrefix("samesite=") && lower.contains("none") {
-                sameSiteNone = true
-                continue
+    private func proxyHeaderFields(_ response: HTTPURLResponse, dropEncoding: Bool) -> [(String, String)] {
+        let drop: Set<String> = [
+            "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+            "trailer", "transfer-encoding", "upgrade", "content-length"
+        ]
+        var lines: [(String, String)] = []
+        let server = currentConfig().server
+        let port = currentPort()
+        response.allHeaderFields.forEach { key, value in
+            guard let name = key as? String else { return }
+            if drop.contains(name.lowercased()) { return }
+            if dropEncoding && name.caseInsensitiveCompare("Content-Encoding") == .orderedSame { return }
+            if name.caseInsensitiveCompare("Location") == .orderedSame, let text = value as? String, let server, let port {
+                lines.append(("Location", rewriteLocation(text, server: server, port: port)))
+                return
             }
-            kept.append(part)
+            if name.caseInsensitiveCompare("Set-Cookie") == .orderedSame {
+                for cookie in headerStrings(value) {
+                    lines.append(("Set-Cookie", StashHTTPFraming.rewriteCookie(cookie)))
+                }
+                return
+            }
+            guard let text = value as? String else { return }
+            lines.append((name, text))
         }
-        if sameSiteNone {
-            kept.append("SameSite=Lax")
-        }
-        return kept.joined(separator: "; ")
+        return lines
     }
 
     private func headerStrings(_ value: Any) -> [String] {
@@ -464,9 +437,63 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         guard tunnel.upstreamFinished, tunnel.pendingWrites == 0, !tunnel.closing else { return }
         tunnel.closing = true
         let tail = tunnel.chunked ? Data("0\r\n\r\n".utf8) : Data()
-        tunnel.connection.send(content: tail, isComplete: true, completion: .contentProcessed { _ in
-            tunnel.connection.cancel()
+        tunnel.connection.send(content: tail, isComplete: true, completion: .contentProcessed { [weak self, weak tunnel] _ in
+            guard let self, let tunnel else { return }
+            self.queue.async {
+                self.watchClose(tunnel)
+            }
         })
+    }
+
+    /// Half-close, then wait for the web view to finish reading. Cancelling
+    /// immediately sends a reset and can drop the tail of a chunked body, so
+    /// the page never reaches didFinish.
+    private func sendFinal(_ data: Data, on tunnel: Tunnel) {
+        guard !tunnel.closing else { return }
+        tunnel.closing = true
+        tunnel.headerWritten = true
+        tunnel.connection.send(content: data, isComplete: true, completion: .contentProcessed { [weak self, weak tunnel] _ in
+            guard let self, let tunnel else { return }
+            self.queue.async {
+                self.watchClose(tunnel)
+            }
+        })
+    }
+
+    private func watchClose(_ tunnel: Tunnel) {
+        let first = !tunnel.watching
+        tunnel.watching = true
+        if first {
+            queue.asyncAfter(deadline: .now() + 5) { [weak tunnel] in
+                tunnel?.connection.cancel()
+            }
+        }
+        tunnel.connection.receive(minimumIncompleteLength: 1, maximumLength: 16 * 1024) { [weak self, weak tunnel] _, _, isComplete, error in
+            guard let self, let tunnel else { return }
+            self.queue.async {
+                if isComplete || error != nil {
+                    tunnel.connection.cancel()
+                    return
+                }
+                self.watchClose(tunnel)
+            }
+        }
+    }
+
+    private func logExchange(tunnel: Tunnel, response: HTTPURLResponse?, error: Error?, networkBytes: Int, note: String? = nil) {
+        let status = response?.statusCode ?? 0
+        let type = response?.value(forHTTPHeaderField: "Content-Type") ?? ""
+        let encoding = response?.value(forHTTPHeaderField: "Content-Encoding") ?? "identity"
+        let ms = Int(Date().timeIntervalSince(tunnel.started) * 1000)
+        var line = "proxy \(tunnel.method) \(tunnel.url) -> \(status) \(type) encoding=\(encoding) received=\(networkBytes) decoded=\(tunnel.decodedBytes) \(ms)ms"
+        if let note, !note.isEmpty {
+            line += " \(note)"
+        }
+        if let error {
+            line += " error=\(error.localizedDescription)"
+        }
+        let failed = error != nil || tunnel.overflow || status >= 500 || status == 0
+        StashDebugLog.shared.add(.request, line, isError: failed)
     }
 
     fileprivate func writeSimple(_ connection: NWConnection, status: Int, message: String) {
@@ -488,18 +515,34 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
                 completionHandler(.cancel)
                 return
             }
-            self.writeHead(http, tunnel: tunnel)
+            tunnel.pendingResponse = http
+            let type = http.value(forHTTPHeaderField: "Content-Type")
+            if StashHTTPFraming.shouldStream(contentType: type) {
+                tunnel.streaming = true
+                self.writeHead(http, tunnel: tunnel)
+            }
             completionHandler(.allow)
         }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         queue.async {
-            guard let tunnel = self.tunnels[dataTask.taskIdentifier], tunnel.headerWritten, !tunnel.bodySuppressed else { return }
-            // An empty chunk is the end of a chunked body. Skip it so a later write is not cut off.
+            guard let tunnel = self.tunnels[dataTask.taskIdentifier], !tunnel.bodySuppressed else { return }
             guard !data.isEmpty else { return }
-            let payload = tunnel.chunked ? self.chunk(data) : data
-            self.enqueue(payload, on: tunnel, finishes: false)
+            tunnel.decodedBytes += data.count
+            if tunnel.streaming {
+                guard tunnel.headerWritten else { return }
+                let payload = tunnel.chunked ? StashHTTPFraming.chunk(data) : data
+                self.enqueue(payload, on: tunnel, finishes: false)
+                return
+            }
+            if tunnel.overflow { return }
+            if tunnel.buffered.count + data.count > self.maxBufferedBody {
+                tunnel.overflow = true
+                tunnel.buffered.removeAll(keepingCapacity: false)
+                return
+            }
+            tunnel.buffered.append(data)
         }
     }
 
@@ -509,12 +552,43 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
             if tunnel.bodySuppressed {
                 return
             }
-            if let error, !tunnel.headerWritten {
+            let networkBytes = Int(task.countOfBytesReceived)
+            if tunnel.streaming {
+                self.logExchange(tunnel: tunnel, response: tunnel.pendingResponse, error: error, networkBytes: networkBytes)
+                if let error, !tunnel.headerWritten {
+                    self.writeSimple(tunnel.connection, status: 502, message: error.localizedDescription)
+                    return
+                }
+                tunnel.upstreamFinished = true
+                self.flushClose(tunnel)
+                return
+            }
+            if tunnel.overflow {
+                self.logExchange(tunnel: tunnel, response: tunnel.pendingResponse, error: error, networkBytes: networkBytes, note: "response too large")
+                self.writeSimple(tunnel.connection, status: 502, message: "That response is too large to show in the page.")
+                return
+            }
+            guard let http = tunnel.pendingResponse else {
+                self.logExchange(tunnel: tunnel, response: nil, error: error, networkBytes: networkBytes)
+                let message = error?.localizedDescription ?? "The server closed the connection."
+                self.writeSimple(tunnel.connection, status: 502, message: message)
+                return
+            }
+            if let error, tunnel.buffered.isEmpty {
+                self.logExchange(tunnel: tunnel, response: http, error: error, networkBytes: networkBytes)
                 self.writeSimple(tunnel.connection, status: 502, message: error.localizedDescription)
                 return
             }
-            tunnel.upstreamFinished = true
-            self.flushClose(tunnel)
+            self.logExchange(tunnel: tunnel, response: http, error: error, networkBytes: networkBytes)
+            let framed = StashHTTPFraming.bufferedResponse(
+                status: http.statusCode,
+                headers: self.proxyHeaderFields(http, dropEncoding: false),
+                body: tunnel.buffered,
+                networkBytes: networkBytes
+            )
+            var message = Data(framed.head.utf8)
+            message.append(framed.body)
+            self.sendFinal(message, on: tunnel)
         }
     }
 
@@ -544,19 +618,15 @@ final class StashProxy: NSObject, URLSessionDataDelegate {
         queue.async {
             if let tunnel = self.tunnels[task.taskIdentifier], !tunnel.headerWritten {
                 tunnel.bodySuppressed = true
+                tunnel.pendingResponse = response
+                let location = response.value(forHTTPHeaderField: "Location") ?? ""
+                StashDebugLog.shared.add(.request, "proxy REDIRECT \(response.statusCode) \(tunnel.url) location=\(location)")
                 self.writeHead(response, tunnel: tunnel, emptyBody: true)
                 tunnel.upstreamFinished = true
                 self.flushClose(tunnel)
             }
             completionHandler(nil)
         }
-    }
-
-    private func chunk(_ data: Data) -> Data {
-        var out = Data("\(String(data.count, radix: 16))\r\n".utf8)
-        out.append(data)
-        out.append(Data("\r\n".utf8))
-        return out
     }
 
     private func splitTarget(_ target: String) -> UpstreamTarget {

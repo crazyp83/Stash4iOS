@@ -80,8 +80,16 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         testButton.configuration = testConfig
         testButton.addTarget(self, action: #selector(testConnection), for: .touchUpInside)
 
+        var debugConfig = UIButton.Configuration.gray()
+        debugConfig.title = "Debug"
+        debugConfig.cornerStyle = .medium
+        debugConfig.buttonSize = .large
+        let debugButton = UIButton(configuration: debugConfig)
+        debugButton.addTarget(self, action: #selector(openDebug), for: .touchUpInside)
+        debugButton.accessibilityLabel = "Debug"
+
         let footnote = UILabel()
-        footnote.text = "Optional. Sent on every page, image, and data request to this server. Leave it empty to sign in on the page instead."
+        footnote.text = "Optional. When you save a key, it is sent on every page, image, and data request. Leave it empty to open the server directly and sign in on the page."
         footnote.font = .preferredFont(forTextStyle: .footnote)
         footnote.textColor = .secondaryLabel
         footnote.numberOfLines = 0
@@ -117,7 +125,8 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
             trustRow,
             trustWarning,
             appearanceGroup,
-            testButton
+            testButton,
+            debugButton
         ])
         stack.axis = .vertical
         stack.spacing = 20
@@ -186,6 +195,10 @@ final class SettingsViewController: UIViewController, UITextFieldDelegate {
         let hidden = apiKeyTextField.isSecureTextEntry
         revealKeyButton.setImage(UIImage(systemName: hidden ? "eye" : "eye.slash"), for: .normal)
         revealKeyButton.accessibilityLabel = hidden ? "Show API key" : "Hide API key"
+    }
+
+    @objc private func openDebug() {
+        navigationController?.pushViewController(StashDebugViewController(), animated: true)
     }
 
     @objc private func testConnection() {
