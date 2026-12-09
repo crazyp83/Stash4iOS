@@ -442,107 +442,11 @@ struct SceneDetailView: View {
                 Text(error).foregroundStyle(.red)
             }
             if let scene {
-                Section {
-                    RemoteImage(url: StashClient.shared.mediaURL(scene.paths?.screenshot))
-                        .frame(height: 220)
-                        .frame(maxWidth: .infinity)
-                        .listRowInsets(EdgeInsets())
-                    let decision = StashHTTPFraming.resumeDecision(
-                        resume: scene.resumeTime ?? 0,
-                        duration: scene.files?.compactMap(\.duration).first ?? 0
-                    )
-                    if decision.showsResume {
-                        Button("Resume from \(StashFormat.clock(decision.startAt))") {
-                            play(scene, forced: nil, startAt: decision.startAt, resumeNote: decision.reason)
-                        }
-                        .accessibilityIdentifier("resumeButton")
-                        .disabled(playbackChoice(scene, forced: nil) == nil)
-                        .contextMenu {
-                            if directURL(scene) != nil {
-                                Button("Play direct") { play(scene, forced: .direct, startAt: decision.startAt, resumeNote: decision.reason) }
-                            }
-                            if hlsURL(scene) != nil {
-                                Button("Play HLS") { play(scene, forced: .hls, startAt: decision.startAt, resumeNote: decision.reason) }
-                            }
-                        }
-                        Button("Start from beginning") {
-                            Task { await startFromBeginning(scene) }
-                        }
-                        .accessibilityIdentifier("startFromBeginning")
-                        .disabled(playbackChoice(scene, forced: nil) == nil)
-                    } else {
-                        Button("Play") {
-                            play(scene, forced: nil, startAt: 0, resumeNote: decision.reason)
-                        }
-                        .accessibilityIdentifier("playButton")
-                        .disabled(playbackChoice(scene, forced: nil) == nil)
-                        .contextMenu {
-                            if directURL(scene) != nil {
-                                Button("Play direct") { play(scene, forced: .direct, startAt: 0, resumeNote: decision.reason) }
-                            }
-                            if hlsURL(scene) != nil {
-                                Button("Play HLS") { play(scene, forced: .hls, startAt: 0, resumeNote: decision.reason) }
-                            }
-                        }
-                    }
-                }
-                Section("Details") {
-                    LabeledContent("Title", value: scene.displayTitle)
-                    if let date = scene.date, !date.isEmpty { LabeledContent("Date", value: date) }
-                    LabeledContent("Rating", value: StashFormat.stars(scene.rating100))
-                    LabeledContent("Organized", value: (scene.organized ?? false) ? "Yes" : "No")
-                    LabeledContent("O counter", value: "\(scene.oCounter ?? 0)")
-                    LabeledContent("Play count", value: "\(scene.playCount ?? 0)")
-                    if let details = scene.details, !details.isEmpty { Text(details) }
-                    counterButtons(scene)
-                }
-                if let studio = scene.studio {
-                    Section("Studio") {
-                        NavigationLink(studio.display, value: Nav.studio(studio.id))
-                    }
-                }
-                if let performers = scene.performers, !performers.isEmpty {
-                    Section("Performers") {
-                        ForEach(performers) { performer in
-                            NavigationLink(performer.display, value: Nav.performer(performer.id))
-                        }
-                    }
-                }
-                if let tags = scene.tags, !tags.isEmpty {
-                    Section("Tags") {
-                        ForEach(tags) { tag in
-                            NavigationLink(tag.display, value: Nav.tag(tag.id))
-                        }
-                    }
-                }
-                if let files = scene.files, !files.isEmpty {
-                    Section("Files") {
-                        ForEach(files) { file in
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(file.basename ?? file.path ?? "File")
-                                Text(fileCaption(file))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                Section("Markers") {
-                    ForEach(scene.sceneMarkers ?? []) { marker in
-                        VStack(alignment: .leading) {
-                            Text(marker.title ?? marker.primaryTag?.display ?? "Marker")
-                            Text(StashFormat.clock(marker.seconds ?? 0))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .swipeActions {
-                            Button("Delete", role: .destructive) {
-                                Task { await deleteMarker(marker.id) }
-                            }
-                        }
-                    }
-                    Button("Add marker") { addingMarker = true }
-                }
+                playbackSection(scene)
+                detailsSection(scene)
+                linkedPeople(scene)
+                filesSection(scene)
+                markersSection(scene)
             }
         }
         .navigationTitle(scene?.displayTitle ?? "Scene")
@@ -593,6 +497,138 @@ struct SceneDetailView: View {
         }
         .navigationDestination(item: $nextSceneID) { next in
             SceneDetailView(id: next)
+        }
+    }
+
+    @ViewBuilder
+    private func playbackSection(_ scene: StashScene) -> some View {
+        let decision = StashHTTPFraming.resumeDecision(
+            resume: scene.resumeTime ?? 0,
+            duration: scene.files?.compactMap(\.duration).first ?? 0
+        )
+        Section {
+            RemoteImage(url: StashClient.shared.mediaURL(scene.paths?.screenshot))
+                .frame(height: 220)
+                .frame(maxWidth: .infinity)
+                .listRowInsets(EdgeInsets())
+            if decision.showsResume {
+                resumeButtons(scene, decision: decision)
+            } else {
+                playButton(scene, decision: decision)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func resumeButtons(_ scene: StashScene, decision: StashHTTPFraming.ResumeDecision) -> some View {
+        Button("Resume from \(StashFormat.clock(decision.startAt))") {
+            play(scene, forced: nil, startAt: decision.startAt, resumeNote: decision.reason)
+        }
+        .accessibilityIdentifier("resumeButton")
+        .disabled(playbackChoice(scene, forced: nil) == nil)
+        .contextMenu { playChoices(scene, startAt: decision.startAt, resumeNote: decision.reason) }
+        Button("Start from beginning") {
+            Task { await startFromBeginning(scene) }
+        }
+        .accessibilityIdentifier("startFromBeginning")
+        .disabled(playbackChoice(scene, forced: nil) == nil)
+    }
+
+    @ViewBuilder
+    private func playButton(_ scene: StashScene, decision: StashHTTPFraming.ResumeDecision) -> some View {
+        Button("Play") {
+            play(scene, forced: nil, startAt: 0, resumeNote: decision.reason)
+        }
+        .accessibilityIdentifier("playButton")
+        .disabled(playbackChoice(scene, forced: nil) == nil)
+        .contextMenu { playChoices(scene, startAt: 0, resumeNote: decision.reason) }
+    }
+
+    @ViewBuilder
+    private func playChoices(_ scene: StashScene, startAt: Double, resumeNote: String) -> some View {
+        if directURL(scene) != nil {
+            Button("Play direct") { play(scene, forced: .direct, startAt: startAt, resumeNote: resumeNote) }
+        }
+        if hlsURL(scene) != nil {
+            Button("Play HLS") { play(scene, forced: .hls, startAt: startAt, resumeNote: resumeNote) }
+        }
+    }
+
+    @ViewBuilder
+    private func detailsSection(_ scene: StashScene) -> some View {
+        Section("Details") {
+            LabeledContent("Title", value: scene.displayTitle)
+            if let date = scene.date, !date.isEmpty { LabeledContent("Date", value: date) }
+            LabeledContent("Rating", value: StashFormat.stars(scene.rating100))
+            LabeledContent("Organized", value: (scene.organized ?? false) ? "Yes" : "No")
+            LabeledContent("O counter", value: "\(scene.oCounter ?? 0)")
+            LabeledContent("Play count", value: "\(scene.playCount ?? 0)")
+            if let details = scene.details, !details.isEmpty { Text(details) }
+            counterButtons(scene)
+        }
+    }
+
+    @ViewBuilder
+    private func linkedPeople(_ scene: StashScene) -> some View {
+        if let studio = scene.studio {
+            Section("Studio") {
+                NavigationLink(studio.display, value: Nav.studio(studio.id))
+            }
+        }
+        if let performers = scene.performers, !performers.isEmpty {
+            Section("Performers") {
+                ForEach(performers) { performer in
+                    NavigationLink(performer.display, value: Nav.performer(performer.id))
+                }
+            }
+        }
+        if let tags = scene.tags, !tags.isEmpty {
+            Section("Tags") {
+                ForEach(tags) { tag in
+                    NavigationLink(tag.display, value: Nav.tag(tag.id))
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func filesSection(_ scene: StashScene) -> some View {
+        if let files = scene.files, !files.isEmpty {
+            Section("Files") {
+                ForEach(files) { file in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(file.basename ?? file.path ?? "File")
+                        Text(fileCaption(file))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func markersSection(_ scene: StashScene) -> some View {
+        Section("Markers") {
+            ForEach(scene.sceneMarkers ?? []) { marker in
+                markerRow(marker)
+            }
+            Button("Add marker") { addingMarker = true }
+        }
+    }
+
+    private func markerRow(_ marker: StashMarker) -> some View {
+        let seconds = marker.seconds ?? 0
+        return VStack(alignment: .leading) {
+            Text(marker.title ?? marker.primaryTag?.display ?? "Marker")
+            Text(StashFormat.clock(seconds))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .swipeActions {
+            Button("Delete", role: .destructive) {
+                Task { await deleteMarker(marker.id) }
+            }
         }
     }
 
