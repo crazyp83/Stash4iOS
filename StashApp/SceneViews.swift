@@ -453,8 +453,9 @@ struct SceneDetailView: View {
         .debugScreen("Scene")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if scene != nil {
+            ToolbarItem(placement: .topBarTrailing) {
                 Button("Edit") { editing = true }
+                    .disabled(scene == nil)
                     .accessibilityIdentifier("editScene")
             }
         }

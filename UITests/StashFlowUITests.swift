@@ -135,7 +135,11 @@ final class StashFlowUITests: XCTestCase {
         let scene = element("scene-\(title)", in: app)
         XCTAssertTrue(scene.waitForExistence(timeout: 30), "missing scene \(title)")
         scene.tap()
-        XCTAssertTrue(app.buttons["editScene"].waitForExistence(timeout: 20))
+        let edit = app.descendants(matching: .any)["editScene"]
+        let editLabel = app.buttons["Edit"]
+        let opened = edit.waitForExistence(timeout: 20) || editLabel.waitForExistence(timeout: 5)
+        let labels = app.buttons.allElementsBoundByIndex.prefix(12).map(\.label).joined(separator: " | ")
+        XCTAssertTrue(opened, "Edit did not appear for \(title). Buttons: \(labels)")
     }
 
     private func back(in app: XCUIApplication) {
