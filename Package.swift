@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "StashProxyFraming",
+    name: "StashFraming",
     platforms: [
         .iOS(.v15),
         .macOS(.v12)
@@ -12,7 +12,7 @@ let package = Package(
         .target(
             name: "StashFraming",
             path: "StashApp",
-            sources: ["StashHTTPFraming.swift"]
+            sources: ["StashHTTPFraming.swift", "StashGraphQL.swift"]
         ),
         .testTarget(
             name: "StashHTTPFramingTests",
