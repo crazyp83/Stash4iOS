@@ -1043,7 +1043,8 @@ private struct PlayerScreen: View {
                         ForEach(markers) { marker in
                             Button("\(StashFormat.clock(marker.seconds ?? 0)) \(marker.title ?? "Marker")") {
                                 if let seconds = marker.seconds {
-                                    player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+                                    let time = CMTime(seconds: seconds, preferredTimescale: 600)
+                                    player?.seek(to: time, completionHandler: { _ in })
                                 }
                             }
                         }

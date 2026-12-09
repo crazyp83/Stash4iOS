@@ -38,7 +38,7 @@ The marketing version is `MARKETING_VERSION` in `project.yml`, currently `2.0.4`
 
 ## Build
 
-The app targets iOS 17. GitHub Actions runs the framing tests, then a simulator job, then builds an unsigned IPA on every push and pull request to `main`. The simulator job downloads the official Stash v0.32.0 macOS binary, starts it on localhost with a fresh database, and generates a throwaway username, password, and API key for that run. Nothing in the repository or the workflow is a real server address or a real key. The unsigned IPA is published only after that simulator job passes. The IPA is for sideloading with Esign or a similar tool. Signing is left off on purpose. The release is tagged `ios-` plus the marketing version, for example `ios-2.0.4`.
+The app targets iOS 17. GitHub Actions builds the simulator tests, then a separate job runs them without rebuilding, then builds an unsigned IPA on every push and pull request to `main`. The test job downloads the official Stash v0.32.0 macOS binary, starts it on localhost with a fresh database, and generates a throwaway username, password, and API key for that run. Nothing in the repository or the workflow is a real server address or a real key. The unsigned IPA is published only after that simulator job passes. The IPA is for sideloading with Esign or a similar tool. Signing is left off on purpose. The release is tagged `ios-` plus the marketing version, for example `ios-2.0.4`.
 
 ## Third-party notices
 

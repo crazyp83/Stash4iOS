@@ -15,20 +15,84 @@ permissions:
   contents: write
 
 jobs:
-  simulator:
+  build-simulator:
     runs-on: macos-latest
-    timeout-minutes: 60
+    timeout-minutes: 45
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
     steps:
     - uses: actions/checkout@v4
 
+    - name: Restore build caches
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/Library/Caches/org.swift.swiftpm
+          ~/Library/Caches/Homebrew
+          ~/spm-source
+        key: ios-build-${{ runner.os }}-swiftdraw-0.20.0
+
     - name: Test response framing
       run: swift test
 
-    - name: Install build tools
-      run: brew install xcodegen ffmpeg
+    - name: Install xcodegen
+      run: brew install xcodegen
+
+    - name: Generate Xcode project
+      run: xcodegen generate
+
+    - name: Build for simulator testing
+      run: |
+        set -euo pipefail
+        xcodebuild build-for-testing \
+          -project StashApp.xcodeproj \
+          -scheme StashApp \
+          -destination 'generic/platform=iOS Simulator' \
+          -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+          -clonedSourcePackagesDirPath "$HOME/spm-source" \
+          CODE_SIGNING_ALLOWED=YES \
+          CODE_SIGNING_REQUIRED=NO \
+          "CODE_SIGN_IDENTITY=-" \
+          "DEVELOPMENT_TEAM=" \
+          CODE_SIGN_STYLE=Automatic
+        mkdir -p "$RUNNER_TEMP/simulator-build"
+        cp -R "$RUNNER_TEMP/DerivedData/Build/Products/." "$RUNNER_TEMP/simulator-build/"
+        find "$RUNNER_TEMP/simulator-build" -name '*.xctestrun' -print
+
+    - name: Upload simulator build
+      uses: actions/upload-artifact@v4
+      with:
+        name: simulator-build
+        path: ${{ runner.temp }}/simulator-build
+        retention-days: 1
+
+  simulator:
+    needs: build-simulator
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Restore tool and Stash binary caches
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/Library/Caches/Homebrew
+          ~/stash-bin-cache
+        key: ios-test-${{ runner.os }}-stash-v0.32.0
+
+    - name: Install ffmpeg
+      run: brew install ffmpeg
+
+    - name: Download simulator build
+      uses: actions/download-artifact@v4
+      with:
+        name: simulator-build
+        path: ${{ runner.temp }}/simulator-build
 
     - name: Create disposable credentials
       run: |
@@ -40,14 +104,12 @@ jobs:
         echo "STASH_UI_USER=stashuitest" >> "$GITHUB_ENV"
         echo "STASH_UI_URL=http://127.0.0.1:9999" >> "$GITHUB_ENV"
         echo "STASH_UI_ROOT=$RUNNER_TEMP/stash-uitest" >> "$GITHUB_ENV"
+        echo "STASH_BIN_CACHE=$HOME/stash-bin-cache" >> "$GITHUB_ENV"
         echo "STASH_UI_ARTIFACTS=$RUNNER_TEMP/uitest-artifacts" >> "$GITHUB_ENV"
         mkdir -p "$RUNNER_TEMP/uitest-artifacts"
 
     - name: Start disposable Stash
       run: bash scripts/ci-stash-server.sh start
-
-    - name: Generate Xcode project
-      run: xcodegen generate
 
     - name: Choose an iPhone simulator
       id: simulator
@@ -80,22 +142,20 @@ jobs:
         set -euo pipefail
         # Xcode forwards TEST_RUNNER_* into the test process and strips the prefix.
         # The values stay in this job. They are not written into the repo.
+        xctestrun="$(find "$RUNNER_TEMP/simulator-build" -name '*.xctestrun' -print -quit)"
+        if [[ -z "$xctestrun" ]]; then
+          echo "the simulator build did not include an xctestrun"
+          exit 1
+        fi
         TEST_RUNNER_STASH_UI_URL="$STASH_UI_URL" \
         TEST_RUNNER_STASH_UI_USER="$STASH_UI_USER" \
         TEST_RUNNER_STASH_UI_PASSWORD="$STASH_UI_PASSWORD" \
         TEST_RUNNER_STASH_UI_ARTIFACTS="$STASH_UI_ARTIFACTS" \
-        xcodebuild test \
-          -project StashApp.xcodeproj \
-          -scheme StashApp \
+        xcodebuild test-without-building \
+          -xctestrun "$xctestrun" \
           -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
-          -derivedDataPath "$RUNNER_TEMP/DerivedData" \
           -resultBundlePath "$RUNNER_TEMP/StashUI.xcresult" \
-          -parallel-testing-enabled NO \
-          CODE_SIGNING_ALLOWED=YES \
-          CODE_SIGNING_REQUIRED=NO \
-          "CODE_SIGN_IDENTITY=-" \
-          "DEVELOPMENT_TEAM=" \
-          CODE_SIGN_STYLE=Automatic
+          -parallel-testing-enabled NO
 
     - name: Collect simulator artifacts
       if: always()
@@ -156,8 +216,14 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
-    - name: Test response framing
-      run: swift test
+    - name: Restore build caches
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/Library/Caches/org.swift.swiftpm
+          ~/Library/Caches/Homebrew
+          ~/spm-source
+        key: ios-build-${{ runner.os }}-swiftdraw-0.20.0
 
     - name: Install xcodegen
       run: brew install xcodegen
@@ -167,7 +233,7 @@ jobs:
 
     - name: Build and Archive
       run: |
-        xcodebuild -project StashApp.xcodeproj -scheme StashApp -destination 'generic/platform=iOS' -sdk iphoneos -configuration Release archive -archivePath StashApp.xcarchive CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}"
+        xcodebuild -project StashApp.xcodeproj -scheme StashApp -destination 'generic/platform=iOS' -sdk iphoneos -configuration Release archive -archivePath StashApp.xcarchive -clonedSourcePackagesDirPath "$HOME/spm-source" CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}"
 
     - name: Create IPA
       run: |

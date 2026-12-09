@@ -93,7 +93,12 @@ ffmpeg -y -hide_banner -loglevel error \
   -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -b:a 64k \
   "$root/library/h264.mkv"
 
-binary="$root/$asset"
+if [[ -n "${STASH_BIN_CACHE:-}" ]]; then
+  mkdir -p "$STASH_BIN_CACHE"
+  binary="$STASH_BIN_CACHE/$asset"
+else
+  binary="$root/$asset"
+fi
 if [[ ! -x "$binary" ]] || ! python3 - "$binary" "$checksum" <<'PY'
 import hashlib, sys
 digest = hashlib.sha1(open(sys.argv[1], "rb").read()).hexdigest()
