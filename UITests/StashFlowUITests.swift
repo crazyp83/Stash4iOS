@@ -26,7 +26,8 @@ final class StashFlowUITests: XCTestCase {
         type(id: "password", text: password, in: app)
         tap(id: "signIn", in: app)
         let useKey = app.buttons["Use the existing key"]
-        XCTAssertTrue(useKey.waitForExistence(timeout: 40), "the API key prompt did not appear after the password login")
+        let visible = app.staticTexts.allElementsBoundByIndex.prefix(8).map(\.label).joined(separator: " | ")
+        XCTAssertTrue(useKey.waitForExistence(timeout: 40), "the API key prompt did not appear after the password login. On screen: \(visible)")
         capture("signed-in-api-key", app)
         useKey.tap()
 

@@ -33,7 +33,8 @@ jobs:
     - name: Create disposable credentials
       run: |
         set -euo pipefail
-        password="$(openssl rand -hex 16)"
+        # Digits only, so the simulator keyboard cannot capitalize the password.
+        password="$(python3 -c 'import secrets; print(secrets.randbelow(10**12) + 10**11)')"
         echo "::add-mask::$password"
         echo "STASH_UI_PASSWORD=$password" >> "$GITHUB_ENV"
         echo "STASH_UI_USER=stashuitest" >> "$GITHUB_ENV"

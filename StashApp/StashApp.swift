@@ -212,6 +212,8 @@ struct SignInView: View {
                         .textInputAutocapitalization(.never)
                         .accessibilityIdentifier("username")
                     SecureField("Password", text: $password)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                         .accessibilityIdentifier("password")
                     Button("Sign in") { Task { await signIn() } }
                         .accessibilityIdentifier("signIn")
