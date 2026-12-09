@@ -161,7 +161,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func scenes(_ query: StashGraphQL.SceneQuery) async throws -> (count: Int, items: [StashScene]) {
-        try await page(StashScene.self, query: Self.findScenes, variables: query.variables(), root: "findScenes", list: "scenes")
+        try await fetchPage(StashScene.self, query: Self.findScenes, variables: query.variables(), root: "findScenes", list: "scenes")
     }
 
     func scene(id: String) async throws -> (StashScene, [StreamEndpoint]) {
@@ -204,7 +204,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func performers(text: String, page: Int, sort: String, direction: String) async throws -> (count: Int, items: [StashPerformer]) {
-        try await page(StashPerformer.self, query: Self.findPerformers, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: sort, direction: direction), root: "findPerformers", list: "performers")
+        try await fetchPage(StashPerformer.self, query: Self.findPerformers, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: sort, direction: direction), root: "findPerformers", list: "performers")
     }
 
     func performer(id: String) async throws -> StashPerformer {
@@ -218,7 +218,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func studios(text: String, page: Int, sort: String, direction: String) async throws -> (count: Int, items: [StashStudio]) {
-        try await page(StashStudio.self, query: Self.findStudios, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: sort, direction: direction), root: "findStudios", list: "studios")
+        try await fetchPage(StashStudio.self, query: Self.findStudios, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: sort, direction: direction), root: "findStudios", list: "studios")
     }
 
     func studio(id: String) async throws -> StashStudio {
@@ -232,7 +232,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func tags(text: String, page: Int, sort: String, direction: String) async throws -> (count: Int, items: [StashTag]) {
-        try await page(StashTag.self, query: Self.findTags, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 60, sort: sort, direction: direction), root: "findTags", list: "tags")
+        try await fetchPage(StashTag.self, query: Self.findTags, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 60, sort: sort, direction: direction), root: "findTags", list: "tags")
     }
 
     func tag(id: String) async throws -> StashTag {
@@ -246,7 +246,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func groups(text: String, page: Int, sort: String, direction: String) async throws -> (count: Int, items: [StashGroup]) {
-        try await page(StashGroup.self, query: Self.findGroups, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: sort, direction: direction), root: "findGroups", list: "groups")
+        try await fetchPage(StashGroup.self, query: Self.findGroups, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: sort, direction: direction), root: "findGroups", list: "groups")
     }
 
     func group(id: String) async throws -> StashGroup {
@@ -260,7 +260,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func galleries(text: String, page: Int, sort: String, direction: String) async throws -> (count: Int, items: [StashGallery]) {
-        try await page(StashGallery.self, query: Self.findGalleries, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: sort, direction: direction), root: "findGalleries", list: "galleries")
+        try await fetchPage(StashGallery.self, query: Self.findGalleries, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: sort, direction: direction), root: "findGalleries", list: "galleries")
     }
 
     func gallery(id: String) async throws -> StashGallery {
@@ -278,7 +278,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         if let galleryID {
             variables["image_filter"] = ["galleries": ["value": [galleryID], "modifier": "INCLUDES"]]
         }
-        return try await page(StashImage.self, query: Self.findImages, variables: variables, root: "findImages", list: "images")
+        return try await fetchPage(StashImage.self, query: Self.findImages, variables: variables, root: "findImages", list: "images")
     }
 
     func image(id: String) async throws -> StashImage {
@@ -292,7 +292,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func markers(text: String, page: Int) async throws -> (count: Int, items: [StashMarker]) {
-        try await page(StashMarker.self, query: Self.findMarkers, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: "created_at", direction: "DESC"), root: "findSceneMarkers", list: "scene_markers")
+        try await fetchPage(StashMarker.self, query: Self.findMarkers, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: "created_at", direction: "DESC"), root: "findSceneMarkers", list: "scene_markers")
     }
 
     func savedFilters(mode: String) async throws -> [SavedFilterItem] {
@@ -588,7 +588,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         }
     }
 
-    private func page<T: Decodable>(
+    private func fetchPage<T: Decodable>(
         _ type: T.Type,
         query: String,
         variables: [String: Any],
