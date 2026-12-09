@@ -1,5 +1,7 @@
 import AVFoundation
 import Foundation
+import SwiftDraw
+import UIKit
 
 struct SelfTestResult: Identifiable {
     enum Status: String {
@@ -97,10 +99,16 @@ final class StashSelfTest: ObservableObject {
         } else {
             record("Session cookie", "Auth", .skip, 0, "No session cookie. Sign in with a password to set one.")
         }
-        if StashSettings.apiKey != nil {
-            record("API key", "Auth", .pass, 0, "A key is saved and sent as the ApiKey header. The value is not shown.")
+        if StashSettings.usesAPIKey {
+            await measure("API key header", "Auth") {
+                _ = try await client.version()
+                guard client.lastGraphQLUsedAPIKey else {
+                    throw StashAPIError.message("the version request did not keep the ApiKey header")
+                }
+                return "requests include the ApiKey header. The value is not shown."
+            }
         } else {
-            record("API key", "Auth", .skip, 0, "No API key is saved.")
+            record("API key header", "Auth", .skip, 0, "API key login is off, so requests use the session.")
         }
     }
 
@@ -186,6 +194,13 @@ final class StashSelfTest: ObservableObject {
     }
 
     private func libraryTests() async {
+        await measure("SVG renderer", "Library") {
+            let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"8\" height=\"8\"><rect width=\"8\" height=\"8\" fill=\"red\"/></svg>".utf8)
+            guard let image = UIImage(svgData: svg), image.size.width > 0 else {
+                throw StashAPIError.message("SVG did not render")
+            }
+            return "rendered a local SVG"
+        }
         await checkPerformers()
         await checkStudios()
         await checkTags()
@@ -197,61 +212,73 @@ final class StashSelfTest: ObservableObject {
 
     private func checkPerformers() async {
         await measure("Performers", "Library") {
-            let page = try await client.performers(text: "", page: 1, sort: "name", direction: "ASC")
-            guard let first = page.items.first else { return "0 performers" }
-            _ = try await client.performer(id: first.id)
-            try await loadImage(first.imagePath)
-            return "\(page.count) performers, detail loaded"
+            let found = try await scanImages { page in
+                let result = try await client.performers(text: "", page: page, sort: "name", direction: "ASC")
+                return result.items.map { ImageCandidate(id: $0.id, path: $0.imagePath) }
+            }
+            guard let id = found.detailID else { return "0 performers" }
+            _ = try await client.performer(id: id)
+            return try await describeImages(real: found.real, placeholder: found.placeholder)
         }
     }
 
     private func checkStudios() async {
         await measure("Studios", "Library") {
-            let page = try await client.studios(text: "", page: 1, sort: "name", direction: "ASC")
-            guard let first = page.items.first else { return "0 studios" }
-            _ = try await client.studio(id: first.id)
-            try await loadImage(first.imagePath)
-            return "\(page.count) studios, detail loaded"
+            let found = try await scanImages { page in
+                let result = try await client.studios(text: "", page: page, sort: "name", direction: "ASC")
+                return result.items.map { ImageCandidate(id: $0.id, path: $0.imagePath) }
+            }
+            guard let id = found.detailID else { return "0 studios" }
+            _ = try await client.studio(id: id)
+            return try await describeImages(real: found.real, placeholder: found.placeholder)
         }
     }
 
     private func checkTags() async {
         await measure("Tags", "Library") {
-            let page = try await client.tags(text: "", page: 1, sort: "name", direction: "ASC")
-            guard let first = page.items.first else { return "0 tags" }
-            _ = try await client.tag(id: first.id)
-            try await loadImage(first.imagePath)
-            return "\(page.count) tags, detail loaded"
+            let found = try await scanImages { page in
+                let result = try await client.tags(text: "", page: page, sort: "name", direction: "ASC")
+                return result.items.map { ImageCandidate(id: $0.id, path: $0.imagePath) }
+            }
+            guard let id = found.detailID else { return "0 tags" }
+            _ = try await client.tag(id: id)
+            return try await describeImages(real: found.real, placeholder: found.placeholder)
         }
     }
 
     private func checkGroups() async {
         await measure("Groups", "Library") {
-            let page = try await client.groups(text: "", page: 1, sort: "name", direction: "ASC")
-            guard let first = page.items.first else { return "0 groups" }
-            _ = try await client.group(id: first.id)
-            try await loadImage(first.frontImagePath)
-            return "\(page.count) groups, detail loaded"
+            let found = try await scanImages { page in
+                let result = try await client.groups(text: "", page: page, sort: "name", direction: "ASC")
+                return result.items.map { ImageCandidate(id: $0.id, path: $0.frontImagePath) }
+            }
+            guard let id = found.detailID else { return "0 groups" }
+            _ = try await client.group(id: id)
+            return try await describeImages(real: found.real, placeholder: found.placeholder)
         }
     }
 
     private func checkGalleries() async {
         await measure("Galleries", "Library") {
-            let page = try await client.galleries(text: "", page: 1, sort: "date", direction: "DESC")
-            guard let first = page.items.first else { return "0 galleries" }
-            _ = try await client.gallery(id: first.id)
-            try await loadImage(first.paths?.cover)
-            return "\(page.count) galleries, detail loaded"
+            let found = try await scanImages { page in
+                let result = try await client.galleries(text: "", page: page, sort: "date", direction: "DESC")
+                return result.items.map { ImageCandidate(id: $0.id, path: $0.paths?.cover) }
+            }
+            guard let id = found.detailID else { return "0 galleries" }
+            _ = try await client.gallery(id: id)
+            return try await describeImages(real: found.real, placeholder: found.placeholder)
         }
     }
 
     private func checkImages() async {
         await measure("Images", "Library") {
-            let page = try await client.images(text: "", page: 1, sort: "date", direction: "DESC", galleryID: nil)
-            guard let first = page.items.first else { return "0 images" }
-            _ = try await client.image(id: first.id)
-            try await loadImage(first.paths?.thumbnail ?? first.paths?.image)
-            return "\(page.count) images, detail loaded"
+            let found = try await scanImages { page in
+                let result = try await client.images(text: "", page: page, sort: "date", direction: "DESC", galleryID: nil)
+                return result.items.map { ImageCandidate(id: $0.id, path: $0.paths?.thumbnail ?? $0.paths?.image) }
+            }
+            guard let id = found.detailID else { return "0 images" }
+            _ = try await client.image(id: id)
+            return try await describeImages(real: found.real, placeholder: found.placeholder)
         }
     }
 
@@ -262,11 +289,59 @@ final class StashSelfTest: ObservableObject {
         }
     }
 
-    private func loadImage(_ path: String?) async throws {
-        guard let path, let url = client.mediaURL(path) else { return }
-        guard await client.image(url) != nil else {
-            throw StashAPIError.message("The image did not load.")
+    private struct ImageCandidate {
+        let id: String
+        let path: String?
+    }
+
+    private func scanImages(load: (Int) async throws -> [ImageCandidate]) async throws -> (detailID: String?, real: String?, placeholder: String?) {
+        var detailID: String?
+        var real: String?
+        var placeholder: String?
+        for page in 1...3 {
+            let items = try await load(page)
+            if items.isEmpty { break }
+            for item in items where detailID == nil {
+                detailID = item.id
+            }
+            for item in items {
+                guard let path = item.path, let url = client.mediaURL(path) else { continue }
+                if StashHTTPFraming.isDefaultImageURL(url) {
+                    if placeholder == nil { placeholder = path }
+                } else if real == nil {
+                    real = path
+                    detailID = item.id
+                }
+                if real != nil, placeholder != nil { return (detailID, real, placeholder) }
+            }
+            if items.count < 40 { break }
         }
+        return (detailID, real, placeholder)
+    }
+
+    private func describeImages(real: String?, placeholder: String?) async throws -> String {
+        var notes: [String] = []
+        if let real, let url = client.mediaURL(real) {
+            switch await client.picture(url) {
+            case .raster:
+                notes.append("custom image raster")
+            case .svg:
+                notes.append("custom image SVG")
+            case .placeholder(let reason, _):
+                throw StashAPIError.message("custom image failed: \(reason)")
+            }
+        } else {
+            notes.append("no custom image in the first pages")
+        }
+        if let placeholder, let url = client.mediaURL(placeholder) {
+            switch await client.picture(url) {
+            case .placeholder:
+                notes.append("placeholder shown as a symbol")
+            case .raster, .svg:
+                throw StashAPIError.message("a default placeholder was decoded as a photo")
+            }
+        }
+        return notes.joined(separator: ", ")
     }
 
     private func taskTests() async {
@@ -379,6 +454,24 @@ final class StashSelfTest: ObservableObject {
             }
             if let error = player.currentItem?.error {
                 logPlayer(player, "error")
+                if StashSettings.usesAPIKey, StashSettings.hasSessionCookie {
+                    StashDebugLog.shared.log(.debug, "auth", "playback rejected the API key; retrying with the session cookie")
+                    let fallback = AVPlayer(playerItem: client.playerItem(for: url, includeKey: false))
+                    fallback.play()
+                    let retry = Date()
+                    while Date().timeIntervalSince(retry) < 8 {
+                        if fallback.timeControlStatus == .playing {
+                            logPlayer(fallback, "playing")
+                            fallback.pause()
+                            return
+                        }
+                        if fallback.currentItem?.error != nil {
+                            logPlayer(fallback, "error")
+                            throw error
+                        }
+                        try await Task.sleep(nanoseconds: 300_000_000)
+                    }
+                }
                 throw error
             }
             try await Task.sleep(nanoseconds: 300_000_000)

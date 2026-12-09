@@ -11,6 +11,13 @@ enum StashSettings {
     static let hasSessionCookieKey = "hasSessionCookie"
     static let declinedGenerateKey = "declinedAPIKeyGenerate"
     static let debugLoggingKey = "debugLoggingEnabled"
+    static let authModeKey = "authMode"
+
+    /// `apiKey` sends the Keychain key as the `ApiKey` header. `session` uses the password cookie and does not send the key.
+    enum AuthMode: String {
+        case session
+        case apiKey
+    }
 
     /// `manual` is a key typed in Settings. `account` is a key read from Stash.
     enum APIKeyOrigin: String {
@@ -81,6 +88,26 @@ enum StashSettings {
     static var declinedAPIKeyGenerate: Bool {
         get { UserDefaults.standard.bool(forKey: declinedGenerateKey) }
         set { UserDefaults.standard.set(newValue, forKey: declinedGenerateKey) }
+    }
+
+    /// Missing means: use a key already in the Keychain, otherwise the password session.
+    static var authMode: AuthMode? {
+        get {
+            guard let raw = UserDefaults.standard.string(forKey: authModeKey) else { return nil }
+            return AuthMode(rawValue: raw)
+        }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue.rawValue, forKey: authModeKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: authModeKey)
+            }
+        }
+    }
+
+    static var usesAPIKey: Bool {
+        let mode = authMode ?? ((apiKey?.isEmpty == false) ? .apiKey : .session)
+        return mode == .apiKey && apiKey?.isEmpty == false
     }
 
     static func validatedServerURL(from raw: String) -> URL? {

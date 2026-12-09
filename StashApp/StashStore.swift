@@ -12,7 +12,16 @@ final class StashStore: ObservableObject {
 
     @Published var phase: Phase = .checking
     @Published var versionText = ""
-    @Published var offerGenerateKey = false
+    enum APIKeyOffer: Equatable {
+        case none
+        case existing
+        case missing
+    }
+
+    @Published var apiKeyOffer: APIKeyOffer = .none
+    @Published var confirmReplaceKey = false
+    var acceptReplace = false
+    @Published var authStatus = ""
     @Published var alertMessage: String?
     @Published var busy = false
     @Published var jobs: [StashJob] = []
@@ -38,17 +47,19 @@ final class StashStore: ObservableObject {
     func bootstrap() async {
         StashDebugLog.shared.log(.info, "launch", "bootstrap started")
         phase = .checking
-        offerGenerateKey = false
+        apiKeyOffer = .none
         guard StashSettings.serverURL.flatMap({ StashSettings.validatedServerURL(from: $0) }) != nil else {
             phase = .needsServer
+            refreshAuthStatus()
             return
         }
+        StashDebugLog.shared.log(.debug, "auth", StashSettings.usesAPIKey ? "bootstrap requests use the ApiKey header" : "bootstrap requests use the password session")
         do {
             let info = try await client.version()
             versionText = info.version.isEmpty ? info.hash : info.version
-            await adoptAPIKey()
             phase = .ready
             client.connectSocket()
+            refreshAuthStatus()
         } catch StashAPIError.unauthorized {
             client.disconnectSocket()
             phase = .signedOut
@@ -63,11 +74,13 @@ final class StashStore: ObservableObject {
         defer { busy = false }
         do {
             try await client.login(username: username, password: password)
+            StashDebugLog.shared.log(.debug, "auth", "password login succeeded")
             let info = try await client.version()
             versionText = info.version.isEmpty ? info.hash : info.version
-            await adoptAPIKey()
             phase = .ready
             client.connectSocket()
+            refreshAuthStatus()
+            await prepareAPIKeyOffer(force: false)
         } catch {
             alertMessage = error.localizedDescription
         }
@@ -79,41 +92,43 @@ final class StashStore: ObservableObject {
             alertMessage = "Enter an API key."
             return
         }
-        let previous = StashSettings.apiKey
-        let previousOrigin = StashSettings.apiKeyOrigin
+        let snapshot = AuthSnapshot.take()
         busy = true
         defer { busy = false }
         StashSettings.apiKey = trimmed
         StashSettings.apiKeyOrigin = .manual
+        StashSettings.authMode = .apiKey
+        StashDebugLog.shared.log(.debug, "auth", "saved a typed API key to the Keychain and switched requests to the ApiKey header")
         do {
-            let info = try await client.version()
+            let info = try await confirmAPIKeyWorks()
             versionText = info.version.isEmpty ? info.hash : info.version
-            await adoptAPIKey()
             phase = .ready
             client.connectSocket()
+            refreshAuthStatus()
         } catch {
-            StashSettings.apiKey = previous
-            StashSettings.apiKeyOrigin = previousOrigin
+            snapshot.restore()
+            refreshAuthStatus()
             alertMessage = error.localizedDescription
         }
     }
 
     func continueWithoutPassword() async {
-        let previous = StashSettings.apiKey
-        let previousOrigin = StashSettings.apiKeyOrigin
+        let snapshot = AuthSnapshot.take()
         busy = true
         defer { busy = false }
         StashSettings.apiKey = nil
         StashSettings.apiKeyOrigin = nil
+        StashSettings.authMode = .session
+        StashDebugLog.shared.log(.debug, "auth", "continuing without a password or API key")
         do {
             let info = try await client.version()
             versionText = info.version.isEmpty ? info.hash : info.version
-            await adoptAPIKey()
             phase = .ready
             client.connectSocket()
+            refreshAuthStatus()
         } catch {
-            StashSettings.apiKey = previous
-            StashSettings.apiKeyOrigin = previousOrigin
+            snapshot.restore()
+            refreshAuthStatus()
             alertMessage = error.localizedDescription
         }
     }
@@ -129,6 +144,8 @@ final class StashStore: ObservableObject {
             StashSettings.clearCookies(for: previous)
             StashSettings.apiKey = nil
             StashSettings.apiKeyOrigin = nil
+            StashSettings.authMode = nil
+            StashSettings.declinedAPIKeyGenerate = false
             StashDebugLog.shared.add(.diagnostic, "cleared the saved API key because the server changed")
         }
         StashSettings.serverURL = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -149,41 +166,144 @@ final class StashStore: ObservableObject {
         await client.logout()
         StashSettings.apiKey = nil
         StashSettings.apiKeyOrigin = nil
+        StashSettings.authMode = nil
+        StashSettings.declinedAPIKeyGenerate = false
+        apiKeyOffer = .none
+        confirmReplaceKey = false
         jobs = []
         logs = []
         socketNote = "Not connected"
         phase = .signedOut
+        refreshAuthStatus()
         StashDebugLog.shared.add(.diagnostic, "signed out on this iPhone; the server key was not cleared")
     }
 
-    func createAPIKey() async {
-        busy = true
-        defer { busy = false }
-        do {
-            let existing = try await client.readAPIKey()
-            if !existing.isEmpty {
-                StashSettings.apiKey = existing
-                StashSettings.apiKeyOrigin = .account
-                offerGenerateKey = false
-                alertMessage = "This server already has an API key. It was saved on this iPhone."
+    func prepareAPIKeyOffer(force: Bool) async {
+        if !force {
+            if StashSettings.usesAPIKey {
+                StashDebugLog.shared.log(.debug, "auth", "API key login is already on")
                 return
             }
-            let created = try await client.generateAPIKey()
-            StashSettings.apiKey = created
-            StashSettings.apiKeyOrigin = .account
-            StashSettings.declinedAPIKeyGenerate = false
-            offerGenerateKey = false
-            StashDebugLog.shared.add(.diagnostic, "saved a new API key")
-            alertMessage = "API key saved in the Keychain."
+            if StashSettings.declinedAPIKeyGenerate {
+                StashDebugLog.shared.log(.debug, "auth", "API key prompt skipped because it was dismissed")
+                return
+            }
+        }
+        StashDebugLog.shared.log(.debug, "auth", "checking whether the server has an API key")
+        do {
+            let key = try await client.readAPIKey()
+            if key.isEmpty {
+                StashDebugLog.shared.log(.debug, "auth", "server API key present: no")
+                apiKeyOffer = .missing
+            } else {
+                StashDebugLog.shared.log(.debug, "auth", "server API key present: yes")
+                apiKeyOffer = .existing
+            }
         } catch {
+            StashDebugLog.shared.log(.warn, "auth", "could not read the API key: \(error.localizedDescription)")
             alertMessage = error.localizedDescription
         }
     }
 
-    func declineAPIKey() {
+    func useExistingAPIKey() async {
+        StashDebugLog.shared.log(.debug, "auth", "using the existing server API key")
+        busy = true
+        defer { busy = false }
+        let snapshot = AuthSnapshot.take()
+        do {
+            let key = try await client.readAPIKey()
+            guard !key.isEmpty else {
+                StashDebugLog.shared.log(.debug, "auth", "server API key present: no")
+                apiKeyOffer = .missing
+                return
+            }
+            storeAPIKey(key, origin: .account)
+            let info = try await confirmAPIKeyWorks()
+            versionText = info.version.isEmpty ? info.hash : info.version
+            apiKeyOffer = .none
+            confirmReplaceKey = false
+            phase = .ready
+            StashDebugLog.shared.log(.debug, "auth", "saved the existing API key to the Keychain and switched requests to the ApiKey header")
+            client.connectSocket()
+            alertMessage = "API key login is on. The key is in the Keychain."
+        } catch {
+            snapshot.restore()
+            refreshAuthStatus()
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    func createAPIKey() async {
+        StashDebugLog.shared.log(.debug, "auth", "creating an API key")
+        busy = true
+        defer { busy = false }
+        let snapshot = AuthSnapshot.take()
+        apiKeyOffer = .none
+        let created: String
+        do {
+            created = try await client.generateAPIKey()
+        } catch {
+            snapshot.restore()
+            refreshAuthStatus()
+            alertMessage = error.localizedDescription
+            return
+        }
+        storeAPIKey(created, origin: .account)
+        do {
+            let info = try await confirmAPIKeyWorks()
+            versionText = info.version.isEmpty ? info.hash : info.version
+            phase = .ready
+            StashDebugLog.shared.log(.debug, "auth", "saved the new API key to the Keychain and switched requests to the ApiKey header")
+            client.connectSocket()
+            alertMessage = "API key saved in the Keychain. Requests now use it."
+        } catch {
+            refreshAuthStatus()
+            alertMessage = "The new API key is saved. A request with it did not succeed yet. \(error.localizedDescription)"
+        }
+    }
+
+    func replaceAPIKey() async {
+        StashDebugLog.shared.log(.debug, "auth", "replacing the server API key after confirmation")
+        busy = true
+        defer { busy = false }
+        confirmReplaceKey = false
+        apiKeyOffer = .none
+        let created: String
+        do {
+            created = try await client.replaceAPIKey()
+        } catch {
+            refreshAuthStatus()
+            alertMessage = error.localizedDescription
+            return
+        }
+        storeAPIKey(created, origin: .account)
+        do {
+            let info = try await confirmAPIKeyWorks()
+            versionText = info.version.isEmpty ? info.hash : info.version
+            phase = .ready
+            StashDebugLog.shared.log(.debug, "auth", "saved the replacement API key to the Keychain and switched requests to the ApiKey header")
+            client.connectSocket()
+            alertMessage = "The new API key is in the Keychain. Other clients still using the old key need this one."
+        } catch {
+            refreshAuthStatus()
+            alertMessage = "The new API key is saved. The previous key no longer works. \(error.localizedDescription)"
+        }
+    }
+
+    func skipAPIKeyLogin() {
+        StashSettings.authMode = .session
         StashSettings.declinedAPIKeyGenerate = true
-        offerGenerateKey = false
-        StashDebugLog.shared.add(.diagnostic, "left the server without an API key")
+        apiKeyOffer = .none
+        confirmReplaceKey = false
+        refreshAuthStatus()
+        StashDebugLog.shared.log(.debug, "auth", "API key login dismissed; requests stay on the password session and the server key was not changed")
+    }
+
+    func usePasswordSession() {
+        StashSettings.authMode = .session
+        refreshAuthStatus()
+        client.connectSocket()
+        StashDebugLog.shared.log(.debug, "auth", "switched back to the password session; the server API key was not changed")
     }
 
     func refreshJobs() async {
@@ -218,20 +338,55 @@ final class StashStore: ObservableObject {
         }
     }
 
-    private func adoptAPIKey() async {
-        do {
-            let key = try await client.readAPIKey()
-            if key.isEmpty {
-                if !StashSettings.declinedAPIKeyGenerate {
-                    offerGenerateKey = true
-                }
-                return
-            }
+    private struct AuthSnapshot {
+        let key: String?
+        let origin: StashSettings.APIKeyOrigin?
+        let mode: StashSettings.AuthMode?
+        let declined: Bool
+
+        static func take() -> AuthSnapshot {
+            AuthSnapshot(
+                key: StashSettings.apiKey,
+                origin: StashSettings.apiKeyOrigin,
+                mode: StashSettings.authMode,
+                declined: StashSettings.declinedAPIKeyGenerate
+            )
+        }
+
+        func restore() {
             StashSettings.apiKey = key
-            StashSettings.apiKeyOrigin = .account
-            StashDebugLog.shared.add(.diagnostic, "saved API key from the server")
-        } catch {
-            StashDebugLog.shared.add(.error, "could not read the API key: \(error.localizedDescription)", isError: true)
+            StashSettings.apiKeyOrigin = origin
+            StashSettings.authMode = mode
+            StashSettings.declinedAPIKeyGenerate = declined
+        }
+    }
+
+    private func confirmAPIKeyWorks() async throws -> (version: String, hash: String) {
+        let info = try await client.version()
+        guard client.lastGraphQLUsedAPIKey else {
+            throw StashAPIError.message("The server rejected the API key.")
+        }
+        StashDebugLog.shared.log(.debug, "auth", "a version request succeeded with the ApiKey header")
+        return info
+    }
+
+    private func storeAPIKey(_ key: String, origin: StashSettings.APIKeyOrigin) {
+        StashSettings.apiKey = key
+        StashSettings.apiKeyOrigin = origin
+        StashSettings.authMode = .apiKey
+        StashSettings.declinedAPIKeyGenerate = false
+        refreshAuthStatus()
+    }
+
+    func refreshAuthStatus() {
+        if StashSettings.usesAPIKey {
+            authStatus = "Requests use the API key. The password is not stored."
+        } else if StashSettings.apiKey != nil {
+            authStatus = "A key is saved in the Keychain. Requests use the password session."
+        } else if StashSettings.hasSessionCookie {
+            authStatus = "Requests use the password session. No API key is saved on this iPhone."
+        } else {
+            authStatus = "No API key is in use."
         }
     }
 

@@ -38,6 +38,19 @@ struct SettingsView: View {
                 Text("The API key is stored in the Keychain. Signing out removes it from this iPhone and does not delete it on the server.")
             }
 
+            Section {
+                Text(store.authStatus.isEmpty ? "No API key is in use." : store.authStatus)
+                if StashSettings.usesAPIKey {
+                    Button("Switch back to password") { store.usePasswordSession() }
+                } else {
+                    Button("Set up API key login") { Task { await store.prepareAPIKeyOffer(force: true) } }
+                }
+            } header: {
+                Text("API key login")
+            } footer: {
+                Text("Stash keeps one API key per user. Generating a new key makes the old one stop working in every other app and script until they are updated. Switching back stops sending the key from this iPhone and does not delete it on the server. The password is never stored.")
+            }
+
             Section("Appearance") {
                 Picker("Appearance", selection: $appearance) {
                     Text("System").tag(0)
@@ -48,7 +61,6 @@ struct SettingsView: View {
 
             Section("Server") {
                 NavigationLink("Stash settings", value: Nav.serverSettings)
-                Button("Create API key") { Task { await store.createAPIKey() } }
                 Button("Sign out", role: .destructive) { confirmSignOut = true }
             }
 
@@ -89,6 +101,7 @@ struct SettingsView: View {
         .onAppear {
             server = StashSettings.serverURL ?? ""
             trust = StashSettings.trustServerCertificate
+            store.refreshAuthStatus()
         }
         .onChange(of: trust) { _, newValue in
             StashSettings.trustServerCertificate = newValue

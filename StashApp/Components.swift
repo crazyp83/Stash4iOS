@@ -3,6 +3,7 @@ import SwiftUI
 struct RemoteImage: View {
     let url: URL?
     var mode: ContentMode = .fill
+    var symbol: String = "photo"
     @State private var image: UIImage?
 
     var body: some View {
@@ -13,14 +14,19 @@ struct RemoteImage: View {
                     .resizable()
                     .aspectRatio(contentMode: mode)
             } else {
-                Image(systemName: "photo")
+                Image(systemName: symbol)
                     .foregroundStyle(.secondary)
             }
         }
         .task(id: url?.absoluteString) {
             image = nil
             guard let url else { return }
-            image = await StashClient.shared.image(url)
+            switch await StashClient.shared.picture(url) {
+            case .raster(let loaded), .svg(let loaded):
+                image = loaded
+            case .placeholder:
+                image = nil
+            }
         }
     }
 }
@@ -155,6 +161,7 @@ struct BrowserList<Item: Identifiable>: View where Item.ID == String {
     @Binding var query: String
     let link: (Item) -> Nav
     let image: (Item) -> URL?
+    var symbol: String = "photo"
     let titleText: (Item) -> String
     let subtitle: (Item) -> String
     let reload: () async -> Void
@@ -168,7 +175,7 @@ struct BrowserList<Item: Identifiable>: View where Item.ID == String {
             ForEach(model.items) { item in
                 NavigationLink(value: link(item)) {
                     HStack(spacing: 12) {
-                        RemoteImage(url: image(item))
+                        RemoteImage(url: image(item), symbol: symbol)
                             .frame(width: 56, height: 56)
                             .clipShape(RoundedRectangle(cornerRadius: 8))
                         VStack(alignment: .leading, spacing: 2) {

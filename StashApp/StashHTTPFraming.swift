@@ -97,6 +97,22 @@ public enum StashHTTPFraming {
         return host
     }
 
+    /// Stash adds `default=true` when the image is a built-in placeholder, not a custom photo or logo.
+    public static func isDefaultImageURL(_ url: URL) -> Bool {
+        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return false }
+        return items.contains { $0.name == "default" && ($0.value ?? "").lowercased() == "true" }
+    }
+
+    /// Stash's `ServeImage` sends SVG as `image/svg+xml`. `http.DetectContentType` would otherwise call it XML or plain text.
+    public static func isSVGPayload(contentType: String?, body: Data) -> Bool {
+        let type = (contentType ?? "").lowercased()
+        if type.contains("svg") { return true }
+        if type.hasPrefix("image/") { return false }
+        let sample = body.prefix(800)
+        guard let text = String(data: sample, encoding: .utf8)?.lowercased() else { return false }
+        return text.contains("<svg")
+    }
+
     /// Walks a JSON value and replaces passwords, API keys, cookies, and tokens.
     public static func redactJSON(_ value: Any) -> String {
         let cleaned = redactValue(value)

@@ -1,6 +1,18 @@
 import AVFoundation
 import Foundation
+import SwiftDraw
 import UIKit
+
+enum StashPicture {
+    case raster(UIImage)
+    case svg(UIImage)
+    case placeholder(reason: String, contentType: String)
+}
+
+final class PictureBox: NSObject {
+    let picture: StashPicture
+    init(_ picture: StashPicture) { self.picture = picture }
+}
 
 enum StashAPIError: LocalizedError {
     case noServer
@@ -25,6 +37,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     var onJob: ((String, StashJob) -> Void)?
     var onLogs: (([StashLogLine]) -> Void)?
     var onSocket: ((String) -> Void)?
+    private(set) var lastGraphQLUsedAPIKey = false
 
     private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.default
@@ -37,18 +50,19 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         return URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
     }()
 
-    private let imageCache = NSCache<NSURL, UIImage>()
+    private let pictureCache = NSCache<NSURL, PictureBox>()
     private let socketLock = NSLock()
     private var socketTask: URLSessionWebSocketTask?
     private var socketGeneration = 0
     private var socketStopped = true
     private var socketFailed = false
     private var socketAcked = false
+    private var socketSessionFallback = false
     private var logCounter = 0
 
     private override init() {
         super.init()
-        imageCache.countLimit = 240
+        pictureCache.countLimit = 240
     }
 
     func server() throws -> URL {
@@ -108,7 +122,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         applyAuth(&request, includeKey: false)
         _ = try? await send(request)
         StashSettings.clearCookies(for: server)
-        imageCache.removeAllObjects()
+        pictureCache.removeAllObjects()
     }
 
     /// `false` when `/login` redirects away, which is Stash with no password configured.
@@ -149,6 +163,17 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
             StashDebugLog.shared.add(.diagnostic, "Skipped generateAPIKey because a key already exists")
             return existing
         }
+        StashDebugLog.shared.log(.debug, "auth", "creating an API key because the server has none")
+        return try await sendGenerateAPIKey()
+    }
+
+    /// Replaces the server's only API key. Stash stores one key, so other clients lose the old one. Never sends `clear`.
+    func replaceAPIKey() async throws -> String {
+        StashDebugLog.shared.log(.debug, "auth", "generating a new API key to replace the existing one")
+        return try await sendGenerateAPIKey()
+    }
+
+    private func sendGenerateAPIKey() async throws -> String {
         let (body, _) = try await raw(query: StashHTTPFraming.generateAPIKeyMutation, variables: nil, label: "generateAPIKey")
         switch StashHTTPFraming.generatedAPIKey(from: body) {
         case .success(let key):
@@ -381,28 +406,86 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func image(_ url: URL) async -> UIImage? {
-        if let cached = imageCache.object(forKey: url as NSURL) { return cached }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 30
-        request.cachePolicy = .returnCacheDataElseLoad
-        applyAuth(&request, includeKey: true)
-        do {
-            let (data, http) = try await send(request)
-            guard (200...299).contains(http.statusCode), let image = UIImage(data: data), image.size.width > 0 else {
-                StashDebugLog.shared.log(.warn, "image", "failed \(http.statusCode) \(StashHTTPFraming.sanitizedURLString(url)) \(data.count) bytes")
-                return nil
-            }
-            StashDebugLog.shared.log(.trace, "image", "loaded \(StashHTTPFraming.sanitizedURLString(url)) \(data.count) bytes")
-            imageCache.setObject(image, forKey: url as NSURL)
+        switch await picture(url) {
+        case .raster(let image), .svg(let image):
             return image
-        } catch {
-            StashDebugLog.shared.log(.warn, "image", "failed \(StashHTTPFraming.sanitizedURLString(url)) \(error.localizedDescription)")
+        case .placeholder:
             return nil
         }
     }
 
+    func picture(_ url: URL) async -> StashPicture {
+        await picture(url, includeKey: true)
+    }
+
+    private func picture(_ url: URL, includeKey: Bool) async -> StashPicture {
+        if includeKey, let cached = pictureCache.object(forKey: url as NSURL) {
+            return cached.picture
+        }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let sendKey = includeKey && StashSettings.usesAPIKey
+        applyAuth(&request, includeKey: sendKey)
+        let safeURL = StashHTTPFraming.sanitizedURLString(url)
+        do {
+            let (data, http) = try await send(request)
+            if http.statusCode == 401, sendKey, StashSettings.hasSessionCookie {
+                StashDebugLog.shared.log(.debug, "auth", "API key was rejected for an image; retrying with the session cookie")
+                return await picture(url, includeKey: false)
+            }
+            let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+            let picture = decodePicture(url: url, data: data, status: http.statusCode, contentType: contentType)
+            switch picture {
+            case .placeholder(let reason, let type):
+                StashDebugLog.shared.log(.warn, "image", "\(reason) type=\(type.isEmpty ? "unknown" : type) \(safeURL) \(data.count) bytes")
+                if !reason.hasPrefix("HTTP") {
+                    pictureCache.setObject(PictureBox(picture), forKey: url as NSURL)
+                }
+            case .svg:
+                StashDebugLog.shared.log(.debug, "image", "rendered SVG type=\(contentType) \(safeURL) \(data.count) bytes")
+                pictureCache.setObject(PictureBox(picture), forKey: url as NSURL)
+            case .raster:
+                StashDebugLog.shared.log(.trace, "image", "loaded \(safeURL) \(data.count) bytes")
+                pictureCache.setObject(PictureBox(picture), forKey: url as NSURL)
+            }
+            return picture
+        } catch {
+            StashDebugLog.shared.log(.warn, "image", "failed \(safeURL) \(error.localizedDescription)")
+            return .placeholder(reason: error.localizedDescription, contentType: "")
+        }
+    }
+
+    private func decodePicture(url: URL, data: Data, status: Int, contentType: String) -> StashPicture {
+        guard (200...299).contains(status) else {
+            return .placeholder(reason: "HTTP \(status)", contentType: contentType)
+        }
+        if StashHTTPFraming.isDefaultImageURL(url) {
+            return .placeholder(reason: "Stash default placeholder", contentType: contentType)
+        }
+        if StashHTTPFraming.isSVGPayload(contentType: contentType, body: data) {
+            if let image = UIImage(svgData: data), image.size.width > 0 {
+                return .svg(image)
+            }
+            return .placeholder(reason: "SVG did not render", contentType: contentType)
+        }
+        if let image = UIImage(data: data), image.size.width > 0 {
+            return .raster(image)
+        }
+        return .placeholder(reason: "could not decode", contentType: contentType)
+    }
+
     /// Reads response headers and cancels before a stream body is downloaded.
     func responseStatus(_ url: URL) async throws -> Int {
+        let status = try await responseStatus(url, includeKey: true)
+        if status == 401, StashSettings.usesAPIKey, StashSettings.hasSessionCookie {
+            StashDebugLog.shared.log(.debug, "auth", "API key was rejected for a stream; retrying with the session cookie")
+            return try await responseStatus(url, includeKey: false)
+        }
+        return status
+    }
+
+    private func responseStatus(_ url: URL, includeKey: Bool) async throws -> Int {
         let server = try server()
         let probe = HeaderProbe(server: server, allowUntrusted: StashSettings.trustServerCertificate)
         let configuration = URLSessionConfiguration.default
@@ -412,16 +495,16 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         defer { session.finishTasksAndInvalidate() }
         var request = URLRequest(url: url)
         request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
-        applyAuth(&request, includeKey: true)
+        applyAuth(&request, includeKey: includeKey)
         let started = Date()
         let status = try await probe.run(session: session, request: request)
         logHTTP(request, response: probe.response, bytes: 0, started: started, variables: nil, failed: !(200...299).contains(status) && status != 206)
         return status
     }
 
-    func playerItem(for url: URL) -> AVPlayerItem {
+    func playerItem(for url: URL, includeKey: Bool = true) -> AVPlayerItem {
         var headers: [String: String] = [:]
-        if let key = StashSettings.apiKey, !key.isEmpty {
+        if includeKey, StashSettings.usesAPIKey, let key = StashSettings.apiKey, !key.isEmpty {
             headers["ApiKey"] = key
         }
         if let cookies = HTTPCookieStorage.shared.cookies(for: url), !cookies.isEmpty {
@@ -440,6 +523,19 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func connectSocket() {
+        socketSessionFallback = false
+        openSocket(includeKey: true)
+    }
+
+    private func reconnectSocketWithoutKey(generation: Int) {
+        socketLock.lock()
+        let current = socketGeneration
+        socketLock.unlock()
+        guard current == generation else { return }
+        openSocket(includeKey: false)
+    }
+
+    private func openSocket(includeKey: Bool) {
         guard let server = try? server() else { return }
         socketLock.lock()
         socketGeneration += 1
@@ -453,13 +549,15 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         let url = websocketURL(server)
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
-        applyAuth(&request, includeKey: true)
+        applyAuth(&request, includeKey: includeKey)
         request.setValue("graphql-transport-ws", forHTTPHeaderField: "Sec-WebSocket-Protocol")
         let task = session.webSocketTask(with: request)
         socketLock.lock()
         socketTask = task
         socketLock.unlock()
         task.resume()
+        let auth = includeKey && StashSettings.usesAPIKey ? "ApiKey header" : "session cookie"
+        StashDebugLog.shared.log(.debug, "auth", "websocket connecting with \(auth)")
         StashDebugLog.shared.add(.request, "websocket connecting \(StashHTTPFraming.sanitizedURLString(url))")
         sendSocket(StashGraphQL.wsConnectionInit(), generation: generation)
         receiveSocket(generation)
@@ -485,7 +583,8 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
             return ("FAIL websocket no server is saved", true)
         }
         let probe = SocketProbe(server: server, allowUntrusted: StashSettings.trustServerCertificate)
-        return await probe.run(url: websocketURL(server), apiKey: StashSettings.apiKey)
+        let key = StashSettings.usesAPIKey ? StashSettings.apiKey : nil
+        return await probe.run(url: websocketURL(server), apiKey: key)
     }
 
     func urlSession(
@@ -535,7 +634,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         return data ?? [:]
     }
 
-    private func raw(query: String, variables: [String: Any]?, label: String) async throws -> (Data, HTTPURLResponse) {
+    private func raw(query: String, variables: [String: Any]?, label: String, includeKey: Bool = true, allowFallback: Bool = true) async throws -> (Data, HTTPURLResponse) {
         let server = try server()
         var request = URLRequest(url: StashGraphQL.endpoint(server, suffix: "graphql"))
         request.httpMethod = "POST"
@@ -543,7 +642,8 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        applyAuth(&request, includeKey: true)
+        let sendKey = includeKey && StashSettings.usesAPIKey
+        applyAuth(&request, includeKey: sendKey)
         var payload: [String: Any] = ["query": query]
         if let variables, !variables.isEmpty { payload["variables"] = variables }
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
@@ -551,11 +651,16 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         do {
             let (body, http) = try await send(request)
             logHTTP(request, response: http, bytes: body.count, started: started, variables: variables, failed: !(200...299).contains(http.statusCode))
+            if http.statusCode == 401, allowFallback, sendKey, StashSettings.hasSessionCookie {
+                StashDebugLog.shared.log(.debug, "auth", "API key was rejected; retrying with the session cookie")
+                return try await raw(query: query, variables: variables, label: label, includeKey: false, allowFallback: false)
+            }
             if http.statusCode == 401 { throw StashAPIError.unauthorized }
             if !(200...299).contains(http.statusCode) {
                 throw StashAPIError.message(plainText(body) ?? "The server returned HTTP \(http.statusCode).")
             }
             if body.isEmpty { throw StashAPIError.message("The server returned an empty response.") }
+            lastGraphQLUsedAPIKey = sendKey
             return (body, http)
         } catch let error as StashAPIError {
             throw error
@@ -582,8 +687,8 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     private func applyAuth(_ request: inout URLRequest, includeKey: Bool) {
-        request.setValue("Stash4iOS/2.0.0", forHTTPHeaderField: "User-Agent")
-        if includeKey, let key = StashSettings.apiKey, !key.isEmpty {
+        request.setValue("Stash4iOS/2.0.1", forHTTPHeaderField: "User-Agent")
+        if includeKey, StashSettings.usesAPIKey, let key = StashSettings.apiKey, !key.isEmpty {
             request.setValue(key, forHTTPHeaderField: "ApiKey")
         }
     }
@@ -795,6 +900,13 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         let task = socketTask
         socketLock.unlock()
         guard generation == current, !stopped, !already else { return }
+        if StashSettings.usesAPIKey, StashSettings.hasSessionCookie, !socketSessionFallback {
+            socketSessionFallback = true
+            StashDebugLog.shared.log(.debug, "auth", "websocket failed while the API key was in use; retrying with the session cookie")
+            task?.cancel(with: .goingAway, reason: nil)
+            reconnectSocketWithoutKey(generation: generation)
+            return
+        }
         StashDebugLog.shared.add(.error, "websocket \(clean)", isError: true)
         DispatchQueue.main.async { [weak self] in self?.onSocket?("polling: \(clean)") }
         task?.cancel(with: .goingAway, reason: nil)

@@ -731,6 +731,7 @@ private struct PlayerScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
     @State private var counted = false
+    @State private var droppedKey = false
     @State private var watcher: AnyCancellable?
 
     var body: some View {
@@ -743,17 +744,17 @@ private struct PlayerScreen: View {
                 .buttonStyle(.borderedProminent)
                 .padding()
         }
-        .onAppear(perform: start)
+        .onAppear { start(includeKey: true) }
         .onDisappear(perform: stop)
     }
 
-    private func start() {
-        guard player == nil else { return }
+    private func start(includeKey: Bool) {
+        if includeKey, player != nil { return }
         try? AVAudioSession.sharedInstance().setCategory(.playback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        let created = AVPlayer(playerItem: StashClient.shared.playerItem(for: url))
+        let created = AVPlayer(playerItem: StashClient.shared.playerItem(for: url, includeKey: includeKey))
         player = created
-        if let resume, resume > 1 {
+        if includeKey, let resume, resume > 1 {
             created.seek(to: CMTime(seconds: resume, preferredTimescale: 600))
         }
         StashDebugLog.shared.log(.info, "player", "start scene \(sceneID)")
@@ -763,6 +764,12 @@ private struct PlayerScreen: View {
                 StashDebugLog.shared.log(.debug, "player", "timeControl \(status.rawValue) scene \(sceneID)")
                 if let error = created.currentItem?.error {
                     StashDebugLog.shared.log(.error, "player", error.localizedDescription)
+                    if includeKey, !droppedKey, StashSettings.usesAPIKey, StashSettings.hasSessionCookie {
+                        droppedKey = true
+                        StashDebugLog.shared.log(.debug, "auth", "playback rejected the API key; retrying with the session cookie")
+                        start(includeKey: false)
+                        return
+                    }
                 }
                 if status == .playing, !counted {
                     counted = true

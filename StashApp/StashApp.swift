@@ -31,11 +31,30 @@ struct RootView: View {
                 MainTabView()
             }
         }
-        .alert("API key", isPresented: generatePresented) {
-            Button("Create") { Task { await store.createAPIKey() } }
-            Button("Not now", role: .cancel) { store.declineAPIKey() }
+        .confirmationDialog("API key login", isPresented: existingKeyPresented, titleVisibility: .visible) {
+            Button("Use the existing key") { Task { await store.useExistingAPIKey() } }
+            Button("Generate a new key", role: .destructive) { store.confirmReplaceKey = true }
+            Button("Not now", role: .cancel) { store.skipAPIKeyLogin() }
         } message: {
-            Text("Your Stash server has no API key. Create one now? This does not replace a key that already exists.")
+            Text("This server already has an API key. Use it for this app? Generating a new key replaces the only key on the server. Other apps and scripts using the old key will stop working until they are updated.")
+        }
+        .alert("Create an API key?", isPresented: missingKeyPresented) {
+            Button("Create API key") { Task { await store.createAPIKey() } }
+            Button("Not now", role: .cancel) { store.skipAPIKeyLogin() }
+        } message: {
+            Text("Stash has no API key yet. Create one and use it for this app? The password is not saved.")
+        }
+        .alert("Replace the server API key?", isPresented: replaceKeyPresented) {
+            Button("Generate a new key", role: .destructive) {
+                store.acceptReplace = true
+                Task { await store.replaceAPIKey() }
+            }
+            Button("Cancel", role: .cancel) {
+                store.confirmReplaceKey = false
+                store.apiKeyOffer = .existing
+            }
+        } message: {
+            Text("This replaces the only API key on the server. Other apps and scripts using the old key will stop working until they are updated.")
         }
         .alert("Stash", isPresented: messagePresented) {
             Button("OK", role: .cancel) { store.alertMessage = nil }
@@ -44,8 +63,41 @@ struct RootView: View {
         }
     }
 
-    private var generatePresented: Binding<Bool> {
-        Binding(get: { store.offerGenerateKey }, set: { store.offerGenerateKey = $0 })
+    private var existingKeyPresented: Binding<Bool> {
+        Binding(
+            get: { store.apiKeyOffer == .existing && !store.confirmReplaceKey },
+            set: { shown in
+                if !shown, store.apiKeyOffer == .existing, !store.confirmReplaceKey {
+                    store.apiKeyOffer = .none
+                }
+            }
+        )
+    }
+
+    private var missingKeyPresented: Binding<Bool> {
+        Binding(
+            get: { store.apiKeyOffer == .missing },
+            set: { shown in
+                if !shown, store.apiKeyOffer == .missing {
+                    store.apiKeyOffer = .none
+                }
+            }
+        )
+    }
+
+    private var replaceKeyPresented: Binding<Bool> {
+        Binding(
+            get: { store.confirmReplaceKey },
+            set: { shown in
+                if shown { return }
+                let accepted = store.acceptReplace
+                store.acceptReplace = false
+                store.confirmReplaceKey = false
+                if !accepted {
+                    store.apiKeyOffer = .existing
+                }
+            }
+        )
     }
 
     private var messagePresented: Binding<Bool> {

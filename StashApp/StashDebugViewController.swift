@@ -445,7 +445,7 @@ final class StashDebugViewController: UIViewController {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
         }
-        if let apiKey = StashSettings.apiKey, !apiKey.isEmpty {
+        if StashSettings.usesAPIKey, let apiKey = StashSettings.apiKey, !apiKey.isEmpty {
             request.setValue(apiKey, forHTTPHeaderField: "ApiKey")
         }
         let probe = PageProbe()

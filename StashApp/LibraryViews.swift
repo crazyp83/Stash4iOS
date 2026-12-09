@@ -40,6 +40,7 @@ struct PerformerBrowser: View {
             query: $query,
             link: { Nav.performer($0.id) },
             image: { StashClient.shared.mediaURL($0.imagePath) },
+            symbol: "person.fill",
             titleText: { $0.displayTitle },
             subtitle: { $0.subtitle },
             reload: reload,
@@ -76,6 +77,7 @@ struct StudioBrowser: View {
             query: $query,
             link: { Nav.studio($0.id) },
             image: { StashClient.shared.mediaURL($0.imagePath) },
+            symbol: "building.2",
             titleText: { $0.displayTitle },
             subtitle: { "\($0.sceneCount ?? 0) scenes" },
             reload: { await model.reload(fetch: fetch) },
@@ -112,6 +114,7 @@ struct TagBrowser: View {
             query: $query,
             link: { Nav.tag($0.id) },
             image: { StashClient.shared.mediaURL($0.imagePath) },
+            symbol: "tag",
             titleText: { $0.displayTitle },
             subtitle: { "\($0.sceneCount ?? 0) scenes" },
             reload: { await model.reload(fetch: fetch) },
@@ -148,6 +151,7 @@ struct GroupBrowser: View {
             query: $query,
             link: { Nav.group($0.id) },
             image: { StashClient.shared.mediaURL($0.frontImagePath) },
+            symbol: "rectangle.stack",
             titleText: { $0.displayTitle },
             subtitle: { [$0.date, "\($0.sceneCount ?? 0) scenes"].compactMap { $0 }.joined(separator: " · ") },
             reload: { await model.reload(fetch: fetch) },
@@ -184,6 +188,7 @@ struct GalleryBrowser: View {
             query: $query,
             link: { Nav.gallery($0.id) },
             image: { StashClient.shared.mediaURL($0.paths?.cover) },
+            symbol: "photo.on.rectangle",
             titleText: { $0.displayTitle },
             subtitle: { "\($0.imageCount ?? 0) images" },
             reload: { await model.reload(fetch: fetch) },
@@ -333,7 +338,7 @@ struct PerformerDetailView: View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             if let performer {
-                RemoteImage(url: StashClient.shared.mediaURL(performer.imagePath))
+                RemoteImage(url: StashClient.shared.mediaURL(performer.imagePath), symbol: "person.fill")
                     .frame(height: 240)
                     .frame(maxWidth: .infinity)
                     .listRowInsets(EdgeInsets())
@@ -478,7 +483,7 @@ struct StudioDetailView: View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             if let studio {
-                RemoteImage(url: StashClient.shared.mediaURL(studio.imagePath))
+                RemoteImage(url: StashClient.shared.mediaURL(studio.imagePath), symbol: "building.2")
                     .frame(height: 180).frame(maxWidth: .infinity).listRowInsets(EdgeInsets())
                 LabeledContent("Name", value: studio.displayTitle)
                 LabeledContent("Rating", value: StashFormat.stars(studio.rating100))
@@ -578,7 +583,7 @@ struct TagDetailView: View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             if let tag {
-                RemoteImage(url: StashClient.shared.mediaURL(tag.imagePath))
+                RemoteImage(url: StashClient.shared.mediaURL(tag.imagePath), symbol: "tag")
                     .frame(height: 160).frame(maxWidth: .infinity).listRowInsets(EdgeInsets())
                 LabeledContent("Name", value: tag.displayTitle)
                 if let sort = tag.sortName, !sort.isEmpty { LabeledContent("Sort name", value: sort) }
@@ -669,7 +674,7 @@ struct GroupDetailView: View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             if let group {
-                RemoteImage(url: StashClient.shared.mediaURL(group.frontImagePath))
+                RemoteImage(url: StashClient.shared.mediaURL(group.frontImagePath), symbol: "rectangle.stack")
                     .frame(height: 200).frame(maxWidth: .infinity).listRowInsets(EdgeInsets())
                 LabeledContent("Name", value: group.displayTitle)
                 if let date = group.date, !date.isEmpty { LabeledContent("Date", value: date) }
@@ -767,7 +772,7 @@ struct GalleryDetailView: View {
         List {
             if let error { Text(error).foregroundStyle(.red) }
             if let gallery {
-                RemoteImage(url: StashClient.shared.mediaURL(gallery.paths?.cover))
+                RemoteImage(url: StashClient.shared.mediaURL(gallery.paths?.cover), symbol: "photo.on.rectangle")
                     .frame(height: 200).frame(maxWidth: .infinity).listRowInsets(EdgeInsets())
                 LabeledContent("Title", value: gallery.displayTitle)
                 if let date = gallery.date, !date.isEmpty { LabeledContent("Date", value: date) }

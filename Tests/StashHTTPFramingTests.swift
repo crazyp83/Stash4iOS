@@ -82,6 +82,17 @@ final class StashHTTPFramingTests: XCTestCase {
         }
     }
 
+    func testDefaultImageAndSVGDetection() {
+        let placeholder = URL(string: "https://stash.example.com/performer/1/image?t=1&default=true")!
+        let photo = URL(string: "https://stash.example.com/performer/2/image?t=1")!
+        XCTAssertTrue(StashHTTPFraming.isDefaultImageURL(placeholder))
+        XCTAssertFalse(StashHTTPFraming.isDefaultImageURL(photo))
+        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".utf8)
+        XCTAssertTrue(StashHTTPFraming.isSVGPayload(contentType: "image/svg+xml", body: svg))
+        XCTAssertTrue(StashHTTPFraming.isSVGPayload(contentType: "text/xml; charset=utf-8", body: svg))
+        XCTAssertFalse(StashHTTPFraming.isSVGPayload(contentType: "image/jpeg", body: svg))
+    }
+
     func testReferencedAssetsSkipIconAndKeepModuleScript() {
         let html = """
         <link rel="shortcut icon" href="data:,">

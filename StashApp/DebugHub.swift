@@ -112,7 +112,7 @@ struct DebugHub: View {
         List {
             Section {
                 Toggle("Include write tests", isOn: $tests.includeWrites)
-                Text("Write tests are off unless you turn this on. They change one scene and then put the same fields back, add a temporary tag and remove it, and create a marker and delete that marker. They never scan, clean, generate, or delete existing scenes.")
+                Text("Write tests are off unless you turn this on. They change one scene and then put the same fields back, add a temporary tag and remove it, and create a marker and delete that marker. They never scan, clean, generate, or delete existing scenes. Server hook plugins, such as RenameFile, can still run when the test scene is updated.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button(tests.running ? "Running" : "Run all tests") { Task { await tests.runAll() } }
@@ -184,12 +184,13 @@ struct DebugHub: View {
     }
 
     private func authMode() -> String {
-        switch (StashSettings.hasSessionCookie, StashSettings.apiKey != nil) {
-        case (true, true): return "session cookie and API key"
-        case (true, false): return "session cookie"
-        case (false, true): return "API key"
-        case (false, false): return "none saved"
+        if StashSettings.usesAPIKey, StashSettings.hasSessionCookie {
+            return "API key header, session cookie kept as fallback"
         }
+        if StashSettings.usesAPIKey { return "API key header" }
+        if StashSettings.hasSessionCookie { return "password session" }
+        if StashSettings.apiKey != nil { return "password session, key saved" }
+        return "none saved"
     }
 
     private func color(_ status: SelfTestResult.Status) -> Color {
