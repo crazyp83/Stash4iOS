@@ -6,6 +6,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
     ) -> Bool {
         StashDebugLog.shared.start()
-        true
+        return true
     }
 }
