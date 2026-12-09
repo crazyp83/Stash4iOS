@@ -520,7 +520,7 @@ struct SceneDetailView: View {
                         ForEach(files) { file in
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(file.basename ?? file.path ?? "File")
-                                Text([file.resolution, file.duration.map(StashFormat.clock), file.videoCodec].compactMap { $0 }.joined(separator: " · "))
+                                Text(fileCaption(file))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -668,6 +668,14 @@ struct SceneDetailView: View {
             }
             return nil
         }
+    }
+
+    private func fileCaption(_ file: SceneFile) -> String {
+        var parts: [String] = []
+        if let resolution = file.resolution { parts.append(resolution) }
+        if let duration = file.duration { parts.append(StashFormat.clock(duration)) }
+        if let codec = file.videoCodec, !codec.isEmpty { parts.append(codec) }
+        return parts.joined(separator: " · ")
     }
 
     private func play(_ scene: StashScene, forced: ForcedPlay?, startAt: Double, resumeNote: String) {
@@ -986,8 +994,8 @@ private struct PlayerScreen: View {
                 .buttonStyle(.bordered)
                 .accessibilityIdentifier("playerStartOver")
                 HStack {
-                    Button("-10s") { skip(-10) }
-                    Button("+10s") { skip(10) }
+                    Button("-10s") { seek(by: -10) }
+                    Button("+10s") { seek(by: 10) }
                     Menu("Speed") {
                         ForEach([0.5, 1.0, 1.25, 1.5, 2.0], id: \.self) { speed in
                             Button("\(speed, specifier: "%.2g")×") { player?.rate = Float(speed) }
@@ -1038,6 +1046,14 @@ private struct PlayerScreen: View {
             }
             stop()
         }
+    }
+
+    private func seek(by seconds: Double) {
+        guard let player else { return }
+        let now = player.currentTime().seconds
+        let target = max(0, (now.isFinite ? now : 0) + seconds)
+        let time = CMTime(seconds: target, preferredTimescale: 600)
+        player.seek(to: time, completionHandler: { _ in })
     }
 
     private func start(_ target: URL, includeKey: Bool, seek: Double?) {
@@ -1168,7 +1184,7 @@ final class StashPlayback: ObservableObject {
 
     static func prepareSession() throws {
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playback, mode: .movie, options: [])
+        try session.setCategory(.playback, mode: .moviePlayback, options: [])
         try session.setActive(true)
     }
 
@@ -1246,28 +1262,41 @@ private struct PlayerLayer: UIViewControllerRepresentable {
         }
 
         func playerViewControllerDidStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
-            StashPlayback.shared.pictureInPictureActive = true
-            StashDebugLog.shared.log(.debug, "player", "picture in picture start scene \(sceneID)")
+            let sceneID = sceneID
+            Task { @MainActor in
+                StashPlayback.shared.pictureInPictureActive = true
+                StashDebugLog.shared.log(.debug, "player", "picture in picture start scene \(sceneID)")
+            }
         }
 
         func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
-            StashPlayback.shared.pictureInPictureActive = false
-            StashDebugLog.shared.log(.debug, "player", "picture in picture stop scene \(sceneID)")
-            StashPlayback.shared.flushResume?()
+            let sceneID = sceneID
+            Task { @MainActor in
+                StashPlayback.shared.pictureInPictureActive = false
+                StashDebugLog.shared.log(.debug, "player", "picture in picture stop scene \(sceneID)")
+                StashPlayback.shared.flushResume?()
+            }
         }
 
         func playerViewController(
             _ playerViewController: AVPlayerViewController,
             restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
         ) {
-            StashDebugLog.shared.log(.debug, "player", "picture in picture restore scene \(sceneID)")
-            StashPlayback.shared.restoreToken += 1
-            completionHandler(true)
+            let sceneID = sceneID
+            Task { @MainActor in
+                StashDebugLog.shared.log(.debug, "player", "picture in picture restore scene \(sceneID)")
+                StashPlayback.shared.restoreToken += 1
+                completionHandler(true)
+            }
         }
 
         func playerViewController(_ playerViewController: AVPlayerViewController, failedToStartPictureInPictureWithError error: Error) {
-            StashPlayback.shared.pictureInPictureActive = false
-            StashDebugLog.shared.log(.debug, "player", "picture in picture failed scene \(sceneID) \(error.localizedDescription)")
+            let sceneID = sceneID
+            let message = error.localizedDescription
+            Task { @MainActor in
+                StashPlayback.shared.pictureInPictureActive = false
+                StashDebugLog.shared.log(.debug, "player", "picture in picture failed scene \(sceneID) \(message)")
+            }
         }
     }
 }
@@ -1328,7 +1357,7 @@ private final class PlaybackActivity: ObservableObject {
 
     func startOver() async {
         let seconds = player?.currentTime().seconds ?? 0
-        player?.seek(to: .zero)
+        player?.seek(to: .zero, completionHandler: { _ in })
         StashDebugLog.shared.log(.debug, "player", "start over from \(StashFormat.clock(seconds.isFinite ? seconds : 0)) scene \(sceneID)")
         pending = 0
         lastSent = 0
