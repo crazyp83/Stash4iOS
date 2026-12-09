@@ -20,13 +20,14 @@ targets:
         # The only Team ID setting. Leave this empty for the unsigned eSign IPA.
         # When a paid Apple Developer account is ready, set it to the 10-character Team ID.
         DEVELOPMENT_TEAM: ""
-        MARKETING_VERSION: "2.0.1"
+        MARKETING_VERSION: "2.0.2"
         CURRENT_PROJECT_VERSION: "200"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
     dependencies:
       - package: SwiftDraw
         product: SwiftDraw
+      - sdk: LocalAuthentication.framework
       - sdk: MessageUI.framework
     entitlements:
       path: StashApp/StashApp.entitlements

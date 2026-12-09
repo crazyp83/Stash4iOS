@@ -1,10 +1,10 @@
+import LocalAuthentication
 import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var store: StashStore
     @AppStorage(AppAppearance.storageKey) private var appearance = 0
     @State private var server = StashSettings.serverURL ?? ""
-    @State private var apiKey = ""
     @State private var trust = StashSettings.trustServerCertificate
     @State private var showDebug = false
     @State private var confirmSignOut = false
@@ -23,15 +23,10 @@ struct SettingsView: View {
                 Button("Save server") {
                     store.saveServer(server, trust: trust)
                 }
-                SecureField("API key", text: $apiKey)
-                Button("Save API key") { Task { await store.useAPIKey(apiKey) } }
                 Button("Test connection") { Task { await store.bootstrap() } }
                 if !store.versionText.isEmpty {
                     LabeledContent("Stash", value: store.versionText)
                 }
-                Text(keyStatus)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
             } header: {
                 Text("This iPhone")
             } footer: {
@@ -39,7 +34,10 @@ struct SettingsView: View {
             }
 
             Section {
+                APIKeyEditor()
                 Text(store.authStatus.isEmpty ? "No API key is in use." : store.authStatus)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 if StashSettings.usesAPIKey {
                     Button("Switch back to password") { store.usePasswordSession() }
                 } else {
@@ -108,13 +106,126 @@ struct SettingsView: View {
         }
     }
 
-    private var keyStatus: String {
-        guard StashSettings.apiKey != nil else { return "No API key is saved on this iPhone." }
-        switch StashSettings.apiKeyOrigin {
-        case .account: return "An API key from the server is saved in the Keychain."
-        case .manual: return "An API key you typed is saved in the Keychain."
-        case nil: return "An API key is saved in the Keychain."
+}
+
+struct APIKeyEditor: View {
+    @EnvironmentObject private var store: StashStore
+    @State private var draft = ""
+    @State private var revealed = ""
+    @State private var showing = false
+    @State private var replacing = false
+    @State private var confirmRemove = false
+    @State private var authError: String?
+
+    var body: some View {
+        let saved = store.savedAPIKey
+        Group {
+            if saved.present, !replacing {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("API key")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text(showing ? revealed : saved.masked)
+                        .font(.body.monospaced())
+                        .textSelection(.enabled)
+                }
+                Text(saved.usingHeader ? "Saved in Keychain. Auth is using this key." : "Saved in Keychain. Auth is using the password session.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                if let authError {
+                    Text(authError).font(.footnote).foregroundStyle(.red)
+                }
+                if showing {
+                    Button("Hide") { hide() }
+                } else {
+                    Button("Show") { Task { await show() } }
+                }
+                Button("Replace") {
+                    hide()
+                    draft = ""
+                    replacing = true
+                }
+                Button("Remove", role: .destructive) { confirmRemove = true }
+            } else {
+                SecureField(replacing ? "New API key" : "API key", text: $draft)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button(replacing ? "Save replacement" : "Use API key") { Task { await save() } }
+                    .disabled(store.busy)
+                if replacing {
+                    Button("Cancel") {
+                        replacing = false
+                        draft = ""
+                    }
+                }
+            }
         }
+        .confirmationDialog("Remove the API key from this iPhone?", isPresented: $confirmRemove, titleVisibility: .visible) {
+            Button("Remove from Keychain", role: .destructive) {
+                hide()
+                store.removeSavedAPIKey()
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This deletes the key from the Keychain on this iPhone. The key on the server stays.")
+        }
+        .onAppear {
+            store.refreshAuthStatus()
+            logDisplay("load")
+        }
+        .onDisappear { hide() }
+        .onChange(of: store.savedAPIKey) { _, newValue in
+            if !newValue.present {
+                hide()
+                replacing = false
+                draft = ""
+            }
+            logDisplay("refresh")
+        }
+    }
+
+    private func save() async {
+        let typed = draft
+        if await store.useAPIKey(typed) {
+            draft = ""
+            replacing = false
+        }
+    }
+
+    private func show() async {
+        let context = LAContext()
+        var failure: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &failure) else {
+            authError = "Set a device passcode to show the API key."
+            StashDebugLog.shared.log(.debug, "auth", "api key reveal unavailable")
+            return
+        }
+        do {
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Show the Stash API key saved in the Keychain.")
+            guard ok, let key = StashSettings.apiKey, !key.isEmpty else {
+                StashDebugLog.shared.log(.debug, "auth", "api key reveal declined")
+                return
+            }
+            revealed = key
+            showing = true
+            authError = nil
+            StashDebugLog.shared.log(.debug, "auth", "api key field revealed length=\(key.count)")
+        } catch {
+            StashDebugLog.shared.log(.debug, "auth", "api key reveal declined")
+        }
+    }
+
+    private func hide() {
+        if showing {
+            StashDebugLog.shared.log(.debug, "auth", "api key field hidden")
+        }
+        revealed = ""
+        showing = false
+    }
+
+    private func logDisplay(_ event: String) {
+        let saved = store.savedAPIKey
+        StashDebugLog.shared.log(.debug, "auth", "api key field \(event) \(saved.present ? "masked" : "empty") saved=\(saved.present) using=\(saved.usingHeader) length=\(saved.length)")
     }
 }
 

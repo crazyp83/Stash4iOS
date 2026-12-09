@@ -687,7 +687,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     private func applyAuth(_ request: inout URLRequest, includeKey: Bool) {
-        request.setValue("Stash4iOS/2.0.1", forHTTPHeaderField: "User-Agent")
+        request.setValue("Stash4iOS/2.0.2", forHTTPHeaderField: "User-Agent")
         if includeKey, StashSettings.usesAPIKey, let key = StashSettings.apiKey, !key.isEmpty {
             request.setValue(key, forHTTPHeaderField: "ApiKey")
         }

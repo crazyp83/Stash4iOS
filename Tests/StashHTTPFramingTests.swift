@@ -93,6 +93,14 @@ final class StashHTTPFramingTests: XCTestCase {
         XCTAssertFalse(StashHTTPFraming.isSVGPayload(contentType: "image/jpeg", body: svg))
     }
 
+    func testMaskedSecretShowsOnlyTheLastFourCharacters() {
+        let masked = StashHTTPFraming.maskedSecret("abcdefghijklmnop")
+        XCTAssertTrue(masked.hasSuffix("mnop"))
+        XCTAssertFalse(masked.contains("abcdefghijkl"))
+        XCTAssertEqual(StashHTTPFraming.maskedSecret("abcd"), "••••")
+        XCTAssertEqual(StashHTTPFraming.maskedSecret("  "), "")
+    }
+
     func testReferencedAssetsSkipIconAndKeepModuleScript() {
         let html = """
         <link rel="shortcut icon" href="data:,">

@@ -97,6 +97,15 @@ public enum StashHTTPFraming {
         return host
     }
 
+    /// Shows only the last four characters. Shorter values stay hidden.
+    public static func maskedSecret(_ value: String) -> String {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > 4 else {
+            return String(repeating: "•", count: trimmed.count)
+        }
+        return String(repeating: "•", count: trimmed.count - 4) + trimmed.suffix(4)
+    }
+
     /// Stash adds `default=true` when the image is a built-in placeholder, not a custom photo or logo.
     public static func isDefaultImageURL(_ url: URL) -> Bool {
         guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return false }

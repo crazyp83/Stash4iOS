@@ -1,6 +1,6 @@
 # Stash4iOS
 
-Stash4iOS is a native iPhone and iPad app for your own [Stash](https://github.com/stashapp/stash) server. Version 2.0.1 does not use a web view. You point it at your server. It does not ship with a server address. After a password login it can save the server API key in the Keychain and send it as the `ApiKey` header. Built-in SVG images and logos are drawn in the app. A default placeholder that is not a real photo is shown as a symbol.
+Stash4iOS is a native iPhone and iPad app for your own [Stash](https://github.com/stashapp/stash) server. Version 2.0.2 does not use a web view. You point it at your server. It does not ship with a server address. After a password login it can save the server API key in the Keychain and send it as the `ApiKey` header. The API key field then shows that saved key with only the last four characters visible. Built-in SVG images and logos are drawn in the app. A default placeholder that is not a real photo is shown as a symbol.
 
 The queries, filters, and task names follow the Stash v0.32 GraphQL schema.
 
@@ -32,11 +32,11 @@ The bundle id is `com.crazyp83.stash4ios`. A phone that already has the older `o
 
 There are no app extensions, app groups, or keychain access groups. If one is added later, derive it from this bundle id, for example `group.com.crazyp83.stash4ios`.
 
-The marketing version is `MARKETING_VERSION` in `project.yml`, currently `2.0.1`. GitHub Actions sets the build number, `CURRENT_PROJECT_VERSION`, to the workflow run number.
+The marketing version is `MARKETING_VERSION` in `project.yml`, currently `2.0.2`. GitHub Actions sets the build number, `CURRENT_PROJECT_VERSION`, to the workflow run number.
 
 ## Build
 
-The app targets iOS 17. GitHub Actions runs the framing tests, then builds an unsigned IPA on every push and pull request to `main`. That IPA is for sideloading with Esign or a similar tool. Signing is left off on purpose. The same run publishes `StashApp.ipa` on the GitHub Release tagged `ios-` plus the marketing version, for example `ios-2.0.1`.
+The app targets iOS 17. GitHub Actions runs the framing tests, then builds an unsigned IPA on every push and pull request to `main`. That IPA is for sideloading with Esign or a similar tool. Signing is left off on purpose. The same run publishes `StashApp.ipa` on the GitHub Release tagged `ios-` plus the marketing version, for example `ios-2.0.2`.
 
 To build locally on a Mac:
 

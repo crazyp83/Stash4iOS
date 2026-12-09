@@ -143,7 +143,6 @@ struct SignInView: View {
     @State private var server = StashSettings.serverURL ?? ""
     @State private var username = ""
     @State private var password = ""
-    @State private var apiKey = ""
     @State private var trust = StashSettings.trustServerCertificate
     @State private var showDebug = false
 
@@ -172,9 +171,7 @@ struct SignInView: View {
                         .disabled(store.busy)
                 }
                 Section("API key") {
-                    SecureField("API key", text: $apiKey)
-                    Button("Use API key") { Task { await store.useAPIKey(apiKey) } }
-                        .disabled(store.busy)
+                    APIKeyEditor()
                 }
                 Section {
                     Button("Continue without a password") { Task { await store.continueWithoutPassword() } }
@@ -198,6 +195,7 @@ struct SignInView: View {
             .onAppear {
                 server = StashSettings.serverURL ?? ""
                 trust = StashSettings.trustServerCertificate
+                store.refreshAuthStatus()
             }
             .onChange(of: trust) { _, newValue in
                 StashSettings.trustServerCertificate = newValue

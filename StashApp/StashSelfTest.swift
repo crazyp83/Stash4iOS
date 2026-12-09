@@ -99,13 +99,16 @@ final class StashSelfTest: ObservableObject {
         } else {
             record("Session cookie", "Auth", .skip, 0, "No session cookie. Sign in with a password to set one.")
         }
-        if StashSettings.usesAPIKey {
+        if StashSettings.authMode == .apiKey || StashSettings.usesAPIKey {
             await measure("API key header", "Auth") {
+                guard let saved = StashKeychain.read(), !saved.isEmpty else {
+                    throw StashAPIError.message("API key login is on, but the Keychain has no key.")
+                }
                 _ = try await client.version()
                 guard client.lastGraphQLUsedAPIKey else {
                     throw StashAPIError.message("the version request did not keep the ApiKey header")
                 }
-                return "requests include the ApiKey header. The value is not shown."
+                return "Keychain has a key and requests include the ApiKey header. The value is not shown."
             }
         } else {
             record("API key header", "Auth", .skip, 0, "API key login is off, so requests use the session.")

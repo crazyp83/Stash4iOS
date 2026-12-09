@@ -21,6 +21,14 @@ final class StashStore: ObservableObject {
     @Published var apiKeyOffer: APIKeyOffer = .none
     @Published var confirmReplaceKey = false
     var acceptReplace = false
+    struct SavedAPIKeyState: Equatable {
+        var present = false
+        var masked = ""
+        var usingHeader = false
+        var length = 0
+    }
+
+    @Published var savedAPIKey = SavedAPIKeyState()
     @Published var authStatus = ""
     @Published var alertMessage: String?
     @Published var busy = false
@@ -86,29 +94,29 @@ final class StashStore: ObservableObject {
         }
     }
 
-    func useAPIKey(_ key: String) async {
+    @discardableResult
+    func useAPIKey(_ key: String) async -> Bool {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             alertMessage = "Enter an API key."
-            return
+            return false
         }
         let snapshot = AuthSnapshot.take()
         busy = true
         defer { busy = false }
-        StashSettings.apiKey = trimmed
-        StashSettings.apiKeyOrigin = .manual
-        StashSettings.authMode = .apiKey
-        StashDebugLog.shared.log(.debug, "auth", "saved a typed API key to the Keychain and switched requests to the ApiKey header")
         do {
+            try storeAPIKey(trimmed, origin: .manual)
             let info = try await confirmAPIKeyWorks()
             versionText = info.version.isEmpty ? info.hash : info.version
             phase = .ready
             client.connectSocket()
             refreshAuthStatus()
+            return true
         } catch {
             snapshot.restore()
             refreshAuthStatus()
             alertMessage = error.localizedDescription
+            return false
         }
     }
 
@@ -217,7 +225,7 @@ final class StashStore: ObservableObject {
                 apiKeyOffer = .missing
                 return
             }
-            storeAPIKey(key, origin: .account)
+            try storeAPIKey(key, origin: .account)
             let info = try await confirmAPIKeyWorks()
             versionText = info.version.isEmpty ? info.hash : info.version
             apiKeyOffer = .none
@@ -248,7 +256,13 @@ final class StashStore: ObservableObject {
             alertMessage = error.localizedDescription
             return
         }
-        storeAPIKey(created, origin: .account)
+        do {
+            try storeAPIKey(created, origin: .account)
+        } catch {
+            refreshAuthStatus()
+            alertMessage = error.localizedDescription
+            return
+        }
         do {
             let info = try await confirmAPIKeyWorks()
             versionText = info.version.isEmpty ? info.hash : info.version
@@ -276,7 +290,13 @@ final class StashStore: ObservableObject {
             alertMessage = error.localizedDescription
             return
         }
-        storeAPIKey(created, origin: .account)
+        do {
+            try storeAPIKey(created, origin: .account)
+        } catch {
+            refreshAuthStatus()
+            alertMessage = "Stash replaced the server key, but this iPhone could not save it. \(error.localizedDescription)"
+            return
+        }
         do {
             let info = try await confirmAPIKeyWorks()
             versionText = info.version.isEmpty ? info.hash : info.version
@@ -304,6 +324,18 @@ final class StashStore: ObservableObject {
         refreshAuthStatus()
         client.connectSocket()
         StashDebugLog.shared.log(.debug, "auth", "switched back to the password session; the server API key was not changed")
+    }
+
+    /// Deletes the key from this iPhone only. The server key is left as it is.
+    func removeSavedAPIKey() {
+        StashDebugLog.shared.log(.debug, "auth", "removing the API key from the Keychain; the server key was not changed")
+        StashSettings.apiKey = nil
+        StashSettings.apiKeyOrigin = nil
+        if StashSettings.authMode == .apiKey {
+            StashSettings.authMode = .session
+        }
+        refreshAuthStatus()
+        client.connectSocket()
     }
 
     func refreshJobs() async {
@@ -370,23 +402,47 @@ final class StashStore: ObservableObject {
         return info
     }
 
-    private func storeAPIKey(_ key: String, origin: StashSettings.APIKeyOrigin) {
-        StashSettings.apiKey = key
+    private func storeAPIKey(_ key: String, origin: StashSettings.APIKeyOrigin) throws {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw StashAPIError.message("Enter an API key.")
+        }
+        StashSettings.apiKey = trimmed
+        let loaded = StashKeychain.read()
+        guard loaded == trimmed else {
+            StashSettings.apiKey = nil
+            StashDebugLog.shared.log(.error, "auth", "keychain save failed read-back length=\(trimmed.count)")
+            throw StashAPIError.message("The API key could not be saved in the Keychain.")
+        }
         StashSettings.apiKeyOrigin = origin
         StashSettings.authMode = .apiKey
         StashSettings.declinedAPIKeyGenerate = false
+        StashDebugLog.shared.log(.debug, "auth", "keychain save ok length=\(trimmed.count)")
         refreshAuthStatus()
     }
 
     func refreshAuthStatus() {
-        if StashSettings.usesAPIKey {
-            authStatus = "Requests use the API key. The password is not stored."
-        } else if StashSettings.apiKey != nil {
-            authStatus = "A key is saved in the Keychain. Requests use the password session."
+        let key = StashSettings.apiKey ?? ""
+        let present = !key.isEmpty
+        let next = SavedAPIKeyState(
+            present: present,
+            masked: StashHTTPFraming.maskedSecret(key),
+            usingHeader: StashSettings.usesAPIKey,
+            length: key.count
+        )
+        let changed = next != savedAPIKey
+        savedAPIKey = next
+        if next.usingHeader {
+            authStatus = "Saved in Keychain. Requests use this key."
+        } else if present {
+            authStatus = "Saved in Keychain. Requests use the password session."
         } else if StashSettings.hasSessionCookie {
-            authStatus = "Requests use the password session. No API key is saved on this iPhone."
+            authStatus = "No API key is saved on this iPhone. Requests use the password session."
         } else {
             authStatus = "No API key is in use."
+        }
+        if changed {
+            StashDebugLog.shared.log(.debug, "auth", "api key field \(present ? "masked" : "empty") saved=\(present) using=\(next.usingHeader) length=\(next.length)")
         }
     }
 

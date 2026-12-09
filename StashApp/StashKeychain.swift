@@ -17,7 +17,7 @@ enum StashKeychain {
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status != errSecSuccess {
-            StashDebugLog.shared.log(.trace, "keychain", "read miss status \(status)")
+            StashDebugLog.shared.log(.debug, "keychain", "load miss status \(status)")
             return nil
         }
         guard let data = item as? Data else {
@@ -30,7 +30,7 @@ enum StashKeychain {
             StashDebugLog.shared.log(.trace, "keychain", "read empty")
             return nil
         }
-        StashDebugLog.shared.log(.trace, "keychain", "read hit")
+        StashDebugLog.shared.log(.debug, "keychain", "load hit length=\(text.count)")
         return text
     }
 
@@ -51,6 +51,7 @@ enum StashKeychain {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
         let updated = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        StashDebugLog.shared.log(.debug, "keychain", updated == errSecSuccess ? "save updated length=\(trimmed.count)" : "save status \(updated) length=\(trimmed.count)")
         StashDebugLog.shared.log(.info, "keychain", updated == errSecSuccess ? "write updated" : "write status \(updated)", force: true)
         if updated == errSecItemNotFound {
             var insert = query
