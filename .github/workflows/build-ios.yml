@@ -77,6 +77,12 @@ jobs:
     - name: Test on the iOS Simulator
       run: |
         set -euo pipefail
+        # Xcode forwards TEST_RUNNER_* into the test process and strips the prefix.
+        # The values stay in this job. They are not written into the repo.
+        TEST_RUNNER_STASH_UI_URL="$STASH_UI_URL" \
+        TEST_RUNNER_STASH_UI_USER="$STASH_UI_USER" \
+        TEST_RUNNER_STASH_UI_PASSWORD="$STASH_UI_PASSWORD" \
+        TEST_RUNNER_STASH_UI_ARTIFACTS="$STASH_UI_ARTIFACTS" \
         xcodebuild test \
           -project StashApp.xcodeproj \
           -scheme StashApp \
