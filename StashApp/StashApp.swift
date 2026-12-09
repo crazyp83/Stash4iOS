@@ -236,6 +236,7 @@ struct SignInView: View {
             .onAppear {
                 server = StashSettings.serverURL ?? ""
                 trust = StashSettings.trustServerCertificate
+                applyUITestLaunchCredentials()
                 store.refreshAuthStatus()
             }
             .onChange(of: trust) { _, newValue in
@@ -247,5 +248,22 @@ struct SignInView: View {
     private func signIn() async {
         guard store.rememberServer(server, trust: trust) else { return }
         await store.signIn(username: username, password: password)
+    }
+
+    /// UI tests pass the throwaway server through launch arguments. A normal launch ignores them.
+    private func applyUITestLaunchCredentials() {
+        let args = ProcessInfo.processInfo.arguments
+        guard args.contains("--ui-testing") else { return }
+        func value(after flag: String) -> String? {
+            guard let index = args.firstIndex(of: flag) else { return nil }
+            let next = args.index(after: index)
+            guard next < args.endIndex else { return nil }
+            let found = args[next]
+            guard !found.hasPrefix("-") else { return nil }
+            return found
+        }
+        if let found = value(after: "-stashServer") { server = found }
+        if let found = value(after: "-stashUser") { username = found }
+        if let found = value(after: "-stashPassword") { password = found }
     }
 }

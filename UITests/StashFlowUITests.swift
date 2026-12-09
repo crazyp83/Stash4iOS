@@ -18,12 +18,14 @@ final class StashFlowUITests: XCTestCase {
         }
 
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing"]
+        app.launchArguments = ["--ui-testing", "-stashServer", server, "-stashUser", username, "-stashPassword", password]
         app.launch()
 
-        type(id: "serverAddress", text: server, in: app)
-        type(id: "username", text: username, in: app)
-        type(id: "password", text: password, in: app)
+        let serverField = element("serverAddress", in: app)
+        XCTAssertTrue(serverField.waitForExistence(timeout: 20))
+        XCTAssertEqual(serverField.value as? String, server)
+        let userField = element("username", in: app)
+        XCTAssertEqual(userField.value as? String, username)
         tap(id: "signIn", in: app)
         let useKey = app.buttons["Use the existing key"]
         let visible = app.staticTexts.allElementsBoundByIndex.prefix(8).map(\.label).joined(separator: " | ")
@@ -114,13 +116,6 @@ final class StashFlowUITests: XCTestCase {
         let banner = app.staticTexts["offlineBanner"]
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: banner)
         wait(for: [gone], timeout: 5)
-    }
-
-    private func type(id: String, text: String, in app: XCUIApplication) {
-        let field = element(id, in: app)
-        XCTAssertTrue(field.waitForExistence(timeout: 20))
-        field.tap()
-        field.typeText(text)
     }
 
     private func tap(id: String, in app: XCUIApplication) {

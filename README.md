@@ -28,7 +28,7 @@ Debug has the log, with search and a level filter, a diagnostics page, and Run a
 
 ## Signing
 
-The bundle id is `com.crazyp83.stash4ios`. A phone that already has the older `org.doylerules.stash` build keeps that copy. This id installs beside it, with no saved server until you enter one.
+The bundle id is `com.crazyp83.stash4ios`.
 
 `DEVELOPMENT_TEAM` in `project.yml` is the only Team ID setting. Leave it empty for the unsigned eSign IPA. When the paid Apple Developer account is ready, set it to the 10-character Team ID from the developer account.
 
