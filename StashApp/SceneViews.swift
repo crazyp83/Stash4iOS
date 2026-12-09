@@ -461,8 +461,8 @@ struct SceneDetailView: View {
         .refreshable { await load() }
         .task { await load() }
         .sheet(isPresented: $editing) {
-            if let scene {
-                SceneEditView(scene: scene, onSaved: { await load() }, onOptimistic: { updated in
+            if let current = scene {
+                SceneEditView(scene: current, onSaved: { await load() }, onOptimistic: { updated in
                     scene = updated
                 }, onRollback: { previous, message in
                     scene = previous
@@ -1444,7 +1444,7 @@ private struct ResumeBar: View {
     }
 }
 
-private struct PlayTarget: Identifiable {
+private struct PlayTarget: Identifiable, Equatable {
     let url: URL
     let fallback: URL?
     let badge: String
