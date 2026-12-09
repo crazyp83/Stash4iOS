@@ -255,6 +255,27 @@ public enum StashHTTPFraming {
         return URL(string: trimmed, relativeTo: base)?.absoluteURL
     }
 
+    /// Newest log text, kept at or under `limit` bytes. Older lines are replaced with a note.
+    public static func capNewestLog(_ text: String, limit: Int = 5 * 1024 * 1024) -> (text: String, truncated: Bool) {
+        let note = "[truncated] older log lines were omitted to keep this file under 5 MB uncompressed. Showing the newest data.\n"
+        guard text.utf8.count > limit else { return (text, false) }
+        let budget = limit - note.utf8.count
+        guard budget > 0 else { return (String(note.prefix(max(limit, 0))), true) }
+        let data = Data(text.utf8)
+        var slice = data.suffix(budget)
+        if let newline = slice.firstIndex(of: 0x0A) {
+            let next = slice.index(after: newline)
+            if next < slice.endIndex { slice = slice[next...] }
+        }
+        return (note + String(decoding: slice, as: UTF8.self), true)
+    }
+
+    /// 1s, 2s, 4s, 8s, 16s, then 32s. Stash v0.32.0 does not time out a graphql-transport-ws client; this is the app's retry after a drop.
+    public static func reconnectDelay(attempt: Int) -> TimeInterval {
+        let step = max(attempt, 1)
+        return TimeInterval(1 << min(step - 1, 5))
+    }
+
     private static func firstCapture(_ regex: NSRegularExpression, in text: String) -> String? {
         let range = NSRange(text.startIndex..., in: text)
         guard let match = regex.firstMatch(in: text, options: [], range: range),

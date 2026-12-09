@@ -35,18 +35,17 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
     }
 
     func present(from controller: UIViewController) {
-        let summary = StashDebugLog.shared.preface()
+        let attachment = StashDebugLog.shared.exportAttachment()
         let subject = Self.subject()
-        let log = StashDebugLog.shared.exportText()
+        var summary = StashDebugLog.shared.preface()
+        summary += "\n\nThe debug log is attached as \(attachment.filename) (\(attachment.uncompressedBytes) bytes uncompressed\(attachment.truncated ? ", older lines omitted" : ""))."
         if MFMailComposeViewController.canSendMail() {
             let mail = MFMailComposeViewController()
             mail.mailComposeDelegate = self
             mail.setToRecipients([Self.address])
             mail.setSubject(subject)
             mail.setMessageBody(summary, isHTML: false)
-            if let data = log.data(using: .utf8) {
-                mail.addAttachmentData(data, mimeType: "text/plain", fileName: "stash4ios-debug-log.txt")
-            }
+            mail.addAttachmentData(attachment.data, mimeType: attachment.mimeType, fileName: attachment.filename)
             controller.present(mail, animated: true)
             return
         }
@@ -117,9 +116,9 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
     }
 
     static func writeLogFile() -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stash4ios-debug-log.txt")
-        let text = StashDebugLog.shared.exportText()
-        try? text.write(to: url, atomically: true, encoding: .utf8)
+        let attachment = StashDebugLog.shared.exportAttachment()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(attachment.filename)
+        try? attachment.data.write(to: url)
         return url
     }
 

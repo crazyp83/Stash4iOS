@@ -39,6 +39,7 @@ final class StashStore: ObservableObject {
     private let client = StashClient.shared
     private var pollTask: Task<Void, Never>?
     private var polling = false
+    private var wasInBackground = false
 
     init() {
         client.onJob = { [weak self] type, job in
@@ -319,6 +320,22 @@ final class StashStore: ObservableObject {
         StashDebugLog.shared.log(.debug, "auth", "API key login dismissed; requests stay on the password session and the server key was not changed")
     }
 
+    func appEnteredBackground() {
+        wasInBackground = true
+        stopPolling()
+        client.suspendSocket()
+    }
+
+    func appEnteredForeground() {
+        guard wasInBackground else { return }
+        wasInBackground = false
+        guard phase == .ready else { return }
+        client.resumeSocket()
+        if socketNote != "live" {
+            startPolling()
+        }
+    }
+
     func usePasswordSession() {
         StashSettings.authMode = .session
         refreshAuthStatus()
@@ -408,7 +425,7 @@ final class StashStore: ObservableObject {
             throw StashAPIError.message("Enter an API key.")
         }
         StashSettings.apiKey = trimmed
-        let loaded = StashKeychain.read()
+        let loaded = StashKeychain.read(ignoringCache: true)
         guard loaded == trimmed else {
             StashSettings.apiKey = nil
             StashDebugLog.shared.log(.error, "auth", "keychain save failed read-back length=\(trimmed.count)")
@@ -468,12 +485,20 @@ final class StashStore: ObservableObject {
     private func socketChanged(_ note: String) {
         socketNote = note
         if note == "live" {
-            polling = false
-            pollTask?.cancel()
-            pollTask = nil
+            let wasPolling = polling
+            stopPolling()
+            if wasPolling {
+                StashDebugLog.shared.log(.info, "websocket", "polling stopped; socket is live")
+            }
             return
         }
         startPolling()
+    }
+
+    private func stopPolling() {
+        polling = false
+        pollTask?.cancel()
+        pollTask = nil
     }
 
     private func startPolling() {

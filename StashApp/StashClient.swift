@@ -58,6 +58,11 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     private var socketFailed = false
     private var socketAcked = false
     private var socketSessionFallback = false
+    private var socketAccepting = true
+    private var reconnectAttempt = 0
+    private var reconnectItem: DispatchWorkItem?
+    private var streamCounts: [String: Int] = [:]
+    private var streamWindow = Date()
     private var logCounter = 0
 
     private override init() {
@@ -523,8 +528,37 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func connectSocket() {
-        socketSessionFallback = false
-        openSocket(includeKey: true)
+        openFresh(reason: "connect", includeKey: true)
+    }
+
+    /// Closes the socket without scheduling a retry. Used when the app is in the background.
+    func suspendSocket() {
+        flushStreamSummary(reason: "before background")
+        reconnectItem?.cancel()
+        reconnectItem = nil
+        socketLock.lock()
+        socketAccepting = false
+        socketLock.unlock()
+        StashDebugLog.shared.log(.info, "websocket", "closed for background")
+        disconnectSocket(accepting: false)
+    }
+
+    /// Opens a new socket after the app returns to the foreground.
+    func resumeSocket() {
+        StashDebugLog.shared.log(.info, "websocket", "reconnecting after foreground")
+        openFresh(reason: "foreground", includeKey: true)
+    }
+
+    private func openFresh(reason: String, includeKey: Bool) {
+        reconnectItem?.cancel()
+        reconnectItem = nil
+        socketLock.lock()
+        socketAccepting = true
+        reconnectAttempt = 0
+        socketLock.unlock()
+        if includeKey { socketSessionFallback = false }
+        StashDebugLog.shared.log(.info, "websocket", "opening socket \(reason)")
+        openSocket(includeKey: includeKey)
     }
 
     private func reconnectSocketWithoutKey(generation: Int) {
@@ -538,18 +572,22 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     private func openSocket(includeKey: Bool) {
         guard let server = try? server() else { return }
         socketLock.lock()
+        let previous = socketTask
+        socketTask = nil
         socketGeneration += 1
         let generation = socketGeneration
         socketStopped = false
         socketFailed = false
         socketAcked = false
-        socketTask?.cancel(with: .goingAway, reason: nil)
         socketLock.unlock()
+        previous?.cancel(with: .goingAway, reason: nil)
 
         let url = websocketURL(server)
         var request = URLRequest(url: url)
         request.timeoutInterval = 30
         applyAuth(&request, includeKey: includeKey)
+        // Stash v0.32.0 negotiates graphql-transport-ws. ApiKey is the handshake header, not connection_init.
+        // KeepAlivePingInterval is only for the graphql-ws subprotocol, so this socket is not server-pinged.
         request.setValue("graphql-transport-ws", forHTTPHeaderField: "Sec-WebSocket-Protocol")
         let task = session.webSocketTask(with: request)
         socketLock.lock()
@@ -568,10 +606,17 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func disconnectSocket() {
+        disconnectSocket(accepting: false)
+    }
+
+    private func disconnectSocket(accepting: Bool) {
+        reconnectItem?.cancel()
+        reconnectItem = nil
         socketLock.lock()
         socketGeneration += 1
         socketStopped = true
         socketFailed = true
+        socketAccepting = accepting
         let task = socketTask
         socketTask = nil
         socketLock.unlock()
@@ -607,10 +652,12 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         didCloseWith closeCode: URLSessionWebSocketTask.CloseCode,
         reason: Data?
     ) {
-        let text = reason.flatMap { String(data: $0, encoding: .utf8) } ?? "closed \(closeCode.rawValue)"
         socketLock.lock()
+        let current = socketTask
         let generation = socketGeneration
         socketLock.unlock()
+        guard current === webSocketTask else { return }
+        let text = reason.flatMap { String(data: $0, encoding: .utf8) } ?? "closed \(closeCode.rawValue)"
         failSocket(text, generation: generation)
     }
 
@@ -687,7 +734,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     private func applyAuth(_ request: inout URLRequest, includeKey: Bool) {
-        request.setValue("Stash4iOS/2.0.2", forHTTPHeaderField: "User-Agent")
+        request.setValue("Stash4iOS/2.0.3", forHTTPHeaderField: "User-Agent")
         if includeKey, StashSettings.usesAPIKey, let key = StashSettings.apiKey, !key.isEmpty {
             request.setValue(key, forHTTPHeaderField: "ApiKey")
         }
@@ -833,17 +880,16 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         case .ack:
             socketLock.lock()
             socketAcked = true
+            reconnectAttempt = 0
             socketLock.unlock()
-            StashDebugLog.shared.add(.request, "websocket connection_ack")
+            StashDebugLog.shared.log(.info, "websocket", "connection_ack")
             DispatchQueue.main.async { [weak self] in self?.onSocket?("live") }
             sendSocket(StashGraphQL.wsSubscribe(id: "jobs", query: StashGraphQL.jobsSubscription), generation: generation)
             sendSocket(StashGraphQL.wsSubscribe(id: "logs", query: StashGraphQL.logsSubscription), generation: generation)
         case .ping:
-            StashDebugLog.shared.log(.trace, "websocket", "ping")
             sendSocket(StashGraphQL.wsPong(), generation: generation)
         case .next(let id, let payload):
-            let snippet = String(StashHTTPFraming.redact(String(decoding: payload, as: UTF8.self)).prefix(400))
-            StashDebugLog.shared.log(.trace, "websocket", "next \(id) \(snippet)")
+            noteStreamEvent(id)
             deliver(payload)
         case .error(let message), .connectionError(let message):
             failSocket(message, generation: generation)
@@ -900,6 +946,14 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         let task = socketTask
         socketLock.unlock()
         guard generation == current, !stopped, !already else { return }
+        socketLock.lock()
+        let accepting = socketAccepting
+        socketLock.unlock()
+        guard accepting else {
+            StashDebugLog.shared.log(.debug, "websocket", "ignored close while in background")
+            task?.cancel(with: .goingAway, reason: nil)
+            return
+        }
         if StashSettings.usesAPIKey, StashSettings.hasSessionCookie, !socketSessionFallback {
             socketSessionFallback = true
             StashDebugLog.shared.log(.debug, "auth", "websocket failed while the API key was in use; retrying with the session cookie")
@@ -910,6 +964,66 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         StashDebugLog.shared.add(.error, "websocket \(clean)", isError: true)
         DispatchQueue.main.async { [weak self] in self?.onSocket?("polling: \(clean)") }
         task?.cancel(with: .goingAway, reason: nil)
+        scheduleReconnect(reason: clean)
+    }
+
+    private func scheduleReconnect(reason: String) {
+        socketLock.lock()
+        let accepting = socketAccepting
+        let stopped = socketStopped
+        if accepting && !stopped {
+            reconnectAttempt += 1
+        }
+        let attempt = reconnectAttempt
+        socketLock.unlock()
+        guard accepting, !stopped else { return }
+        let delay = StashHTTPFraming.reconnectDelay(attempt: attempt)
+        StashDebugLog.shared.log(.info, "websocket", "reconnect in \(Int(delay))s attempt \(attempt) after \(reason)")
+        reconnectItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.socketLock.lock()
+            let ok = self.socketAccepting && !self.socketStopped
+            let includeKey = !self.socketSessionFallback
+            self.socketLock.unlock()
+            guard ok else { return }
+            StashDebugLog.shared.log(.info, "websocket", "reconnecting attempt \(attempt)")
+            self.openSocket(includeKey: includeKey)
+        }
+        reconnectItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+    }
+
+    private func noteStreamEvent(_ id: String) {
+        socketLock.lock()
+        streamCounts[id, default: 0] += 1
+        let elapsed = Date().timeIntervalSince(streamWindow)
+        var summary: [String: Int]?
+        if elapsed >= 60 {
+            summary = streamCounts
+            streamCounts = [:]
+            streamWindow = Date()
+        }
+        socketLock.unlock()
+        if let summary {
+            logStreamSummary(summary, reason: "in the last minute")
+        }
+    }
+
+    private func flushStreamSummary(reason: String) {
+        socketLock.lock()
+        let summary = streamCounts
+        streamCounts = [:]
+        streamWindow = Date()
+        socketLock.unlock()
+        guard !summary.isEmpty else { return }
+        logStreamSummary(summary, reason: reason)
+    }
+
+    private func logStreamSummary(_ summary: [String: Int], reason: String) {
+        let jobs = summary["jobs"] ?? 0
+        let logs = summary["logs"] ?? 0
+        StashDebugLog.shared.log(.debug, "websocket", "events \(reason) jobs=\(jobs) logs=\(logs)")
     }
 
     private static func text(_ value: Any?) -> String {

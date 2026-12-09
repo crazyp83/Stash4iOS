@@ -19,6 +19,7 @@ struct StashIOSApp: App {
 
 struct RootView: View {
     @EnvironmentObject private var store: StashStore
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -55,6 +56,16 @@ struct RootView: View {
             }
         } message: {
             Text("This replaces the only API key on the server. Other apps and scripts using the old key will stop working until they are updated.")
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .background:
+                store.appEnteredBackground()
+            case .active:
+                store.appEnteredForeground()
+            default:
+                break
+            }
         }
         .alert("Stash", isPresented: messagePresented) {
             Button("OK", role: .cancel) { store.alertMessage = nil }

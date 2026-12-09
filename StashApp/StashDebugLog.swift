@@ -40,8 +40,9 @@ private func stashUncaughtException(_ exception: NSException) {
 final class StashDebugLog {
     static let shared = StashDebugLog()
     static let memoryLimit = 4000
-    static let fileLimit = 1_500_000
+    static let fileLimit = 1_200_000
     static let fileCount = 4
+    static let exportByteLimit = 5 * 1024 * 1024
 
     enum Level: String, CaseIterable {
         case trace, debug, info, warn, error
@@ -134,6 +135,10 @@ final class StashDebugLog {
     }
 
     func log(_ level: Level, _ category: String, _ message: String, force: Bool = false) {
+        // Subscription payloads and other trace lines stay off. Debug logging itself stays on.
+        if level == .trace && !force {
+            return
+        }
         if !force && !StashSettings.debugLogging && level.rank < Level.warn.rank {
             return
         }
@@ -192,6 +197,42 @@ final class StashDebugLog {
     }
 
     func exportText() -> String {
+        cappedExport().text
+    }
+
+    struct LogAttachment {
+        let data: Data
+        let filename: String
+        let mimeType: String
+        let uncompressedBytes: Int
+        let truncated: Bool
+    }
+
+    /// Gzip of the newest log, capped near 5 MB uncompressed, for mail and share.
+    func exportAttachment() -> LogAttachment {
+        let capped = cappedExport()
+        let bytes = Data(capped.text.utf8)
+        if let gzip = StashGzip.compress(bytes), gzip.count >= 2, gzip[0] == 0x1f, gzip[1] == 0x8b {
+            StashDebugLog.shared.log(.debug, "log", "gzip \(bytes.count) bytes to \(gzip.count)\(capped.truncated ? " truncated" : "")")
+            return LogAttachment(
+                data: gzip,
+                filename: "stash4ios-debug-log.txt.gz",
+                mimeType: "application/gzip",
+                uncompressedBytes: bytes.count,
+                truncated: capped.truncated
+            )
+        }
+        StashDebugLog.shared.log(.warn, "log", "gzip failed; attaching plain text")
+        return LogAttachment(
+            data: bytes,
+            filename: "stash4ios-debug-log.txt",
+            mimeType: "text/plain",
+            uncompressedBytes: bytes.count,
+            truncated: capped.truncated
+        )
+    }
+
+    private func cappedExport() -> (text: String, truncated: Bool) {
         let files = diskFiles()
         var stored = ""
         for url in files {
@@ -202,7 +243,8 @@ final class StashDebugLog {
         }
         var sections = [preface()]
         if !stored.isEmpty { sections.append(stored) }
-        return StashHTTPFraming.redact(sections.joined(separator: "\n"))
+        let combined = StashHTTPFraming.redact(sections.joined(separator: "\n"))
+        return StashHTTPFraming.capNewestLog(combined, limit: Self.exportByteLimit)
     }
 
     func preface() -> String {

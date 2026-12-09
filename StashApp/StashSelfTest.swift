@@ -101,7 +101,7 @@ final class StashSelfTest: ObservableObject {
         }
         if StashSettings.authMode == .apiKey || StashSettings.usesAPIKey {
             await measure("API key header", "Auth") {
-                guard let saved = StashKeychain.read(), !saved.isEmpty else {
+                guard let saved = StashKeychain.read(ignoringCache: true), !saved.isEmpty else {
                     throw StashAPIError.message("API key login is on, but the Keychain has no key.")
                 }
                 _ = try await client.version()
@@ -375,6 +375,33 @@ final class StashSelfTest: ObservableObject {
                 return "socket failed (\(line)); jobQueue polling returned \(jobs.count) jobs"
             }
             return line
+        }
+        await measure("Websocket reconnect", "Tasks") {
+            let delays = (1...7).map { StashHTTPFraming.reconnectDelay(attempt: $0) }
+            guard delays == [1, 2, 4, 8, 16, 32, 32] else {
+                throw StashAPIError.message("backoff was \(delays)")
+            }
+            let (line, failed) = await client.probeWebSocket()
+            if failed {
+                throw StashAPIError.message("backoff 1s–32s; socket did not connect (\(line))")
+            }
+            return "backoff 1s–32s; \(line)"
+        }
+        await measure("Log compression", "Tasks") {
+            let sample = String(repeating: "websocket next jobsSubscribe line\n", count: 80)
+            let capped = StashHTTPFraming.capNewestLog(sample + String(repeating: "z", count: 400), limit: 220)
+            guard capped.truncated, capped.text.hasPrefix("[truncated]"), capped.text.utf8.count <= 220 else {
+                throw StashAPIError.message("log cap did not keep the newest bytes")
+            }
+            guard !StashHTTPFraming.capNewestLog("short log", limit: 220).truncated else {
+                throw StashAPIError.message("a short log was marked truncated")
+            }
+            let bytes = Data(sample.utf8)
+            guard let gzip = StashGzip.compress(bytes),
+                  gzip.count >= 2, gzip[0] == 0x1f, gzip[1] == 0x8b, gzip.count < bytes.count else {
+                throw StashAPIError.message("gzip did not compress the log")
+            }
+            return "gzip \(bytes.count) bytes to \(gzip.count); cap \(capped.text.utf8.count)"
         }
     }
 

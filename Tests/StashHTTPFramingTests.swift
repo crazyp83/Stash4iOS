@@ -101,6 +101,23 @@ final class StashHTTPFramingTests: XCTestCase {
         XCTAssertEqual(StashHTTPFraming.maskedSecret("  "), "")
     }
 
+    func testLogCapKeepsTheNewestBytes() {
+        let short = StashHTTPFraming.capNewestLog("short log", limit: 220)
+        XCTAssertFalse(short.truncated)
+        XCTAssertEqual(short.text, "short log")
+        let bulky = String(repeating: "x", count: 1000)
+        let capped = StashHTTPFraming.capNewestLog(bulky, limit: 220)
+        XCTAssertTrue(capped.truncated)
+        XCTAssertTrue(capped.text.hasPrefix("[truncated]"))
+        XCTAssertLessThanOrEqual(capped.text.utf8.count, 220)
+        XCTAssertTrue(capped.text.hasSuffix("x"))
+    }
+
+    func testReconnectDelayBacksOffAndCaps() {
+        let delays = (1...7).map { StashHTTPFraming.reconnectDelay(attempt: $0) }
+        XCTAssertEqual(delays, [1, 2, 4, 8, 16, 32, 32])
+    }
+
     func testReferencedAssetsSkipIconAndKeepModuleScript() {
         let html = """
         <link rel="shortcut icon" href="data:,">
