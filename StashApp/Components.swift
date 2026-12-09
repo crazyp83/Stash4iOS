@@ -25,14 +25,10 @@ struct RemoteImage: View {
     }
 }
 
-struct DebugScreen: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> StashDebugViewController {
-        let controller = StashDebugViewController()
-        controller.prefersCloseButton = false
-        return controller
+struct DebugScreen: View {
+    var body: some View {
+        DebugHub()
     }
-
-    func updateUIViewController(_ uiViewController: StashDebugViewController, context: Context) {}
 }
 
 struct StashDestination: View {
@@ -194,6 +190,7 @@ struct BrowserList<Item: Identifiable>: View where Item.ID == String {
             }
         }
         .navigationTitle(title)
+        .debugScreen(title)
         .searchable(text: $query)
         .refreshable { await reload() }
         .toolbar {

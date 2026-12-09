@@ -36,6 +36,7 @@ final class StashStore: ObservableObject {
     }
 
     func bootstrap() async {
+        StashDebugLog.shared.log(.info, "launch", "bootstrap started")
         phase = .checking
         offerGenerateKey = false
         guard StashSettings.serverURL.flatMap({ StashSettings.validatedServerURL(from: $0) }) != nil else {

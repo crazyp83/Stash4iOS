@@ -97,12 +97,66 @@ public enum StashHTTPFraming {
         return host
     }
 
+    /// Walks a JSON value and replaces passwords, API keys, cookies, and tokens.
+    public static func redactJSON(_ value: Any) -> String {
+        let cleaned = redactValue(value)
+        guard JSONSerialization.isValidJSONObject(cleaned),
+              let data = try? JSONSerialization.data(withJSONObject: cleaned, options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else {
+            return redact(String(describing: value))
+        }
+        return redact(text)
+    }
+
+    public static func redactValue(_ value: Any) -> Any {
+        if value is NSNull { return value }
+        if let dict = value as? [String: Any] {
+            var redacted: [String: Any] = [:]
+            for (key, item) in dict {
+                if secretKey(key) {
+                    redacted[key] = "[redacted]"
+                } else {
+                    redacted[key] = redactValue(item)
+                }
+            }
+            return redacted
+        }
+        if let array = value as? [Any] {
+            return array.map { redactValue($0) }
+        }
+        if let text = value as? String {
+            return redact(text)
+        }
+        return value
+    }
+
+    public static func decodingPath(_ error: Error) -> String {
+        guard let decoding = error as? DecodingError else {
+            return redact(error.localizedDescription)
+        }
+        switch decoding {
+        case .keyNotFound(let key, let context):
+            return "missing \(codingPath(context.codingPath)).\(key.stringValue) \(context.debugDescription)"
+        case .typeMismatch(let type, let context):
+            return "type \(type) at \(codingPath(context.codingPath)) \(context.debugDescription)"
+        case .valueNotFound(let type, let context):
+            return "null \(type) at \(codingPath(context.codingPath)) \(context.debugDescription)"
+        case .dataCorrupted(let context):
+            return "corrupt at \(codingPath(context.codingPath)) \(context.debugDescription)"
+        @unknown default:
+            return redact(decoding.localizedDescription)
+        }
+    }
+
     public static func redact(_ text: String) -> String {
         var result = text
         let patterns = [
             #"(?i)(apikey\s*[:=]\s*)("[^"]*"|\S+)"#,
             #"(?i)((?:set-)?cookie\s*[:=]\s*)("[^"]*"|[^\r\n]+)"#,
-            #"(?i)(authorization\s*[:=]\s*)("[^"]*"|\S+)"#
+            #"(?i)(authorization\s*[:=]\s*)("[^"]*"|\S+)"#,
+            #"(?i)(password\s*[:=]\s*)("[^"]*"|\S+)"#,
+            #"(?i)(token\s*[:=]\s*)("[^"]*"|\S+)"#,
+            #"(?i)(session\s*[:=]\s*)("[^"]*"|\S+)"#
         ]
         for pattern in patterns {
             guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
@@ -110,6 +164,16 @@ public enum StashHTTPFraming {
             result = regex.stringByReplacingMatches(in: result, options: [], range: range, withTemplate: "$1[redacted]")
         }
         return result
+    }
+
+    private static func secretKey(_ key: String) -> Bool {
+        let name = key.lowercased().replacingOccurrences(of: "_", with: "")
+        return ["password", "apikey", "authorization", "cookie", "setcookie", "token", "session", "secret"].contains(name)
+    }
+
+    private static func codingPath(_ path: [CodingKey]) -> String {
+        let text = path.map(\.stringValue).joined(separator: ".")
+        return text.isEmpty ? "$" : text
     }
 
     /// Script and stylesheet URLs from a Stash HTML page, in document order.

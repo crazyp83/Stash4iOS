@@ -124,6 +124,7 @@ struct TasksView: View {
             }
         }
         .navigationTitle("Tasks")
+        .debugScreen("Tasks")
         .navigationDestination(for: Nav.self) { StashDestination(nav: $0) }
         .refreshable { await store.refreshJobs() }
         .task {

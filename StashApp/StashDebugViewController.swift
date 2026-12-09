@@ -35,7 +35,7 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
     }
 
     func present(from controller: UIViewController) {
-        let summary = Self.summary()
+        let summary = StashDebugLog.shared.preface()
         let subject = Self.subject()
         let log = StashDebugLog.shared.exportText()
         if MFMailComposeViewController.canSendMail() {
@@ -101,6 +101,19 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
             guard let self, let controller, !opened, controller.presentedViewController == nil else { return }
             self.shareLog(from: controller)
         }
+    }
+
+    static func presentFromTop() {
+        let root = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow }?
+            .rootViewController
+        guard var controller = root else { return }
+        while let presented = controller.presentedViewController {
+            controller = presented
+        }
+        shared.present(from: controller)
     }
 
     static func writeLogFile() -> URL {

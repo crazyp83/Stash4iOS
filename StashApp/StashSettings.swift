@@ -10,6 +10,7 @@ enum StashSettings {
     static let apiKeyOriginKey = "apiKeyOrigin"
     static let hasSessionCookieKey = "hasSessionCookie"
     static let declinedGenerateKey = "declinedAPIKeyGenerate"
+    static let debugLoggingKey = "debugLoggingEnabled"
 
     /// `manual` is a key typed in Settings. `account` is a key read from Stash.
     enum APIKeyOrigin: String {
@@ -66,6 +67,15 @@ enum StashSettings {
     static var trustServerCertificate: Bool {
         get { UserDefaults.standard.bool(forKey: trustServerCertificateKey) }
         set { UserDefaults.standard.set(newValue, forKey: trustServerCertificateKey) }
+    }
+
+    /// Missing means on, so the first launch after install records everything.
+    static var debugLogging: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: debugLoggingKey) == nil { return true }
+            return UserDefaults.standard.bool(forKey: debugLoggingKey)
+        }
+        set { UserDefaults.standard.set(newValue, forKey: debugLoggingKey) }
     }
 
     static var declinedAPIKeyGenerate: Bool {

@@ -53,10 +53,21 @@ struct SettingsView: View {
             }
 
             Section {
+                Toggle("Debug logging", isOn: Binding(
+                    get: { StashSettings.debugLogging },
+                    set: { enabled in
+                        StashSettings.debugLogging = enabled
+                        StashDebugLog.shared.log(.info, "settings", enabled ? "debug logging on" : "debug logging off", force: true)
+                    }
+                ))
+                Text("On from the first launch. It records requests, sign-in, playback, and the screens you open. API keys, passwords, and cookies are left out. Turn it off when you do not need that detail.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 Button("Debug") { showDebug = true }
             }
         }
         .navigationTitle("Settings")
+        .debugScreen("Settings")
         .navigationDestination(for: Nav.self) { StashDestination(nav: $0) }
         .sheet(isPresented: $showDebug) {
             NavigationStack {

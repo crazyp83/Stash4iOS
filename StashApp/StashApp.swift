@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct StashIOSApp: App {
+    private let launchLog: Void = StashDebugLog.shared.start()
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var store = StashStore()
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw = 0
@@ -130,6 +131,7 @@ struct SignInView: View {
                 }
             }
             .navigationTitle("Stash")
+            .debugScreen("Sign in")
             .sheet(isPresented: $showDebug) {
                 NavigationStack {
                 DebugScreen()

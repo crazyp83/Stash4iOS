@@ -20,7 +20,9 @@ Images and thumbnails are loaded with the same sign-in and cached on the device.
 
 ## Debug
 
-Debug keeps a log of native requests, sign-in, and the websocket. Run diagnostics checks the address, the login page, GraphQL, and the websocket. Copy, Share, and Send to Developer send that log. The mail draft goes to the address in the app and does not upload the log anywhere else. API keys and cookies are left out of the log.
+Debug logging is on the first time the app opens, before sign-in. Settings has a switch to turn the detail off later. The log records requests, GraphQL variables with secrets removed, websocket messages, sign-in, Keychain reads and writes without the key, playback, image failures, and which screen is open. It is saved on the device and rotated after a few megabytes. A crash or uncaught exception is written down and shown the next time the app opens.
+
+Debug has the log, with search and a level filter, a diagnostics page, and Run all tests. The self-test reads the live server. Write tests stay off unless you turn them on. Those only change one scene and then put it back, and they create a marker only to delete that same marker. They do not scan, clean, or generate. Share and Send to Developer export the log and the test report. The mail draft goes to the address in the app. API keys, passwords, and cookies are left out.
 
 ## Signing
 

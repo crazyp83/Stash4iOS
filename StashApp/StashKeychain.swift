@@ -16,10 +16,21 @@ enum StashKeychain {
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
+        if status != errSecSuccess {
+            StashDebugLog.shared.log(.trace, "keychain", "read miss status \(status)")
+            return nil
+        }
+        guard let data = item as? Data else {
+            StashDebugLog.shared.log(.trace, "keychain", "read empty")
+            return nil
+        }
         let text = String(data: data, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let text, !text.isEmpty else { return nil }
+        guard let text, !text.isEmpty else {
+            StashDebugLog.shared.log(.trace, "keychain", "read empty")
+            return nil
+        }
+        StashDebugLog.shared.log(.trace, "keychain", "read hit")
         return text
     }
 
@@ -40,11 +51,13 @@ enum StashKeychain {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         ]
         let updated = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+        StashDebugLog.shared.log(.info, "keychain", updated == errSecSuccess ? "write updated" : "write status \(updated)", force: true)
         if updated == errSecItemNotFound {
             var insert = query
             insert[kSecValueData as String] = data
             insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            SecItemAdd(insert as CFDictionary, nil)
+            let added = SecItemAdd(insert as CFDictionary, nil)
+            StashDebugLog.shared.log(.info, "keychain", added == errSecSuccess ? "write added" : "write add status \(added)", force: true)
         }
     }
 
@@ -54,6 +67,7 @@ enum StashKeychain {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        SecItemDelete(query as CFDictionary)
+        let status = SecItemDelete(query as CFDictionary)
+        StashDebugLog.shared.log(.info, "keychain", "delete status \(status)", force: true)
     }
 }

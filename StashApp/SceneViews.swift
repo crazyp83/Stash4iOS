@@ -67,6 +67,7 @@ struct SceneBrowser: View {
             }
         }
         .navigationTitle(title)
+        .debugScreen("Scenes")
         .searchable(text: $query)
         .refreshable { await reload() }
         .toolbar { toolbar }
@@ -464,6 +465,7 @@ struct SceneDetailView: View {
             }
         }
         .navigationTitle(scene?.displayTitle ?? "Scene")
+        .debugScreen("Scene")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if scene != nil {
@@ -754,18 +756,28 @@ private struct PlayerScreen: View {
         if let resume, resume > 1 {
             created.seek(to: CMTime(seconds: resume, preferredTimescale: 600))
         }
+        StashDebugLog.shared.log(.info, "player", "start scene \(sceneID)")
         watcher = created.publisher(for: \.timeControlStatus)
             .receive(on: DispatchQueue.main)
             .sink { status in
-                guard status == .playing, !counted else { return }
-                counted = true
-                Task { try? await StashClient.shared.sceneAddPlay(id: sceneID) }
+                StashDebugLog.shared.log(.debug, "player", "timeControl \(status.rawValue) scene \(sceneID)")
+                if let error = created.currentItem?.error {
+                    StashDebugLog.shared.log(.error, "player", error.localizedDescription)
+                }
+                if status == .playing, !counted {
+                    counted = true
+                    if let event = created.currentItem?.accessLog()?.events.last {
+                        StashDebugLog.shared.log(.debug, "player", "access stalls \(event.numberOfStalls)")
+                    }
+                    Task { try? await StashClient.shared.sceneAddPlay(id: sceneID) }
+                }
             }
         created.play()
     }
 
     private func stop() {
         let seconds = player?.currentTime().seconds ?? 0
+        StashDebugLog.shared.log(.info, "player", "pause scene \(sceneID)")
         player?.pause()
         watcher = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])

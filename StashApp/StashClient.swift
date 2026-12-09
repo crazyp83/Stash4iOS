@@ -76,20 +76,27 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         request.timeoutInterval = 30
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = StashGraphQL.loginBody(username: username, password: password, returnURL: "/")
+        StashDebugLog.shared.log(.info, "auth", "POST /login started")
         applyAuth(&request, includeKey: false)
         let started = Date()
         let (body, http) = try await send(request)
-        let line = "POST /login \(http.statusCode) \(milliseconds(since: started))ms"
-        StashDebugLog.shared.add(.request, line, isError: !(200...299).contains(http.statusCode))
+        if (200...299).contains(http.statusCode) {
+            StashSettings.rememberSessionCookie(for: server)
+        }
+        let cookie = StashSettings.hasSessionCookie ? "yes" : "no"
+        StashDebugLog.shared.log(
+            (200...299).contains(http.statusCode) ? .info : .error,
+            "auth",
+            "POST /login \(http.statusCode) \(milliseconds(since: started))ms sessionCookie \(cookie)"
+        )
         if http.statusCode == 401 {
             throw StashAPIError.message("Username or password is invalid.")
         }
         guard (200...299).contains(http.statusCode) else {
             throw StashAPIError.message(plainText(body) ?? "Sign-in failed (HTTP \(http.statusCode)).")
         }
-        StashSettings.rememberSessionCookie(for: server)
         if !StashSettings.hasSessionCookie {
-            StashDebugLog.shared.add(.diagnostic, "sign-in returned success without a session cookie")
+            StashDebugLog.shared.log(.warn, "auth", "sign-in returned success without a session cookie")
         }
     }
 
@@ -382,13 +389,34 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         do {
             let (data, http) = try await send(request)
             guard (200...299).contains(http.statusCode), let image = UIImage(data: data), image.size.width > 0 else {
+                StashDebugLog.shared.log(.warn, "image", "failed \(http.statusCode) \(StashHTTPFraming.sanitizedURLString(url)) \(data.count) bytes")
                 return nil
             }
+            StashDebugLog.shared.log(.trace, "image", "loaded \(StashHTTPFraming.sanitizedURLString(url)) \(data.count) bytes")
             imageCache.setObject(image, forKey: url as NSURL)
             return image
         } catch {
+            StashDebugLog.shared.log(.warn, "image", "failed \(StashHTTPFraming.sanitizedURLString(url)) \(error.localizedDescription)")
             return nil
         }
+    }
+
+    /// Reads response headers and cancels before a stream body is downloaded.
+    func responseStatus(_ url: URL) async throws -> Int {
+        let server = try server()
+        let probe = HeaderProbe(server: server, allowUntrusted: StashSettings.trustServerCertificate)
+        let configuration = URLSessionConfiguration.default
+        configuration.timeoutIntervalForRequest = 20
+        configuration.httpCookieStorage = HTTPCookieStorage.shared
+        let session = URLSession(configuration: configuration, delegate: probe, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        var request = URLRequest(url: url)
+        request.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        applyAuth(&request, includeKey: true)
+        let started = Date()
+        let status = try await probe.run(session: session, request: request)
+        logHTTP(request, response: probe.response, bytes: 0, started: started, variables: nil, failed: !(200...299).contains(status) && status != 206)
+        return status
     }
 
     func playerItem(for url: URL) -> AVPlayerItem {
@@ -502,7 +530,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
             throw StashAPIError.message(message)
         }
         if let message {
-            StashDebugLog.shared.add(.error, "graphql \(StashGraphQL.operationLabel(query)) \(message)")
+            StashDebugLog.shared.log(.error, "graphql", "\(StashGraphQL.operationLabel(query)) \(message)")
         }
         return data ?? [:]
     }
@@ -522,9 +550,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         let started = Date()
         do {
             let (body, http) = try await send(request)
-            let line = "POST /graphql \(label) \(http.statusCode) \(body.count) bytes \(milliseconds(since: started))ms"
-            let failed = !(200...299).contains(http.statusCode)
-            StashDebugLog.shared.add(.request, line, isError: failed)
+            logHTTP(request, response: http, bytes: body.count, started: started, variables: variables, failed: !(200...299).contains(http.statusCode))
             if http.statusCode == 401 { throw StashAPIError.unauthorized }
             if !(200...299).contains(http.statusCode) {
                 throw StashAPIError.message(plainText(body) ?? "The server returned HTTP \(http.statusCode).")
@@ -602,7 +628,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         do {
             return try decoder.decode(T.self, from: data)
         } catch {
-            StashDebugLog.shared.add(.error, "decode \(T.self) \(error.localizedDescription)", isError: true)
+            StashDebugLog.shared.log(.error, "decode", "\(T.self) \(StashHTTPFraming.decodingPath(error))")
             throw StashAPIError.message("The server reply could not be read.")
         }
     }
@@ -616,6 +642,38 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
 
     private func milliseconds(since date: Date) -> Int {
         Int(Date().timeIntervalSince(date) * 1000)
+    }
+
+    private func logHTTP(
+        _ request: URLRequest,
+        response: HTTPURLResponse?,
+        bytes: Int,
+        started: Date,
+        variables: [String: Any]?,
+        failed: Bool
+    ) {
+        let url = request.url.map { StashHTTPFraming.sanitizedURLString($0) } ?? ""
+        let encoding = response?.value(forHTTPHeaderField: "Content-Encoding") ?? "identity"
+        var line = "\(request.httpMethod ?? "GET") \(url) status=\(response?.statusCode ?? 0) \(milliseconds(since: started))ms \(bytes) bytes encoding=\(encoding)"
+        if let variables, !variables.isEmpty {
+            line += " variables=\(StashHTTPFraming.redactJSON(variables))"
+        }
+        StashDebugLog.shared.log(failed ? .error : .debug, "network", line)
+    }
+
+    func systemStatusText() async throws -> String {
+        let data = try await graphql(query: "{ systemStatus { status } }", variables: nil)
+        return (data["systemStatus"] as? [String: Any])?["status"] as? String ?? "unknown"
+    }
+
+    func createTag(name: String) async throws -> String {
+        let data = try await graphql(query: Self.createTagMutation, variables: ["input": ["name": name]])
+        if let id = (data["tagCreate"] as? [String: Any])?["id"] as? String, !id.isEmpty { return id }
+        throw StashAPIError.message("Stash didn't return the new tag.")
+    }
+
+    func deleteTag(id: String) async throws {
+        _ = try await graphql(query: Self.deleteTagMutation, variables: ["id": id])
     }
 
     private func websocketURL(_ server: URL) -> URL {
@@ -676,8 +734,11 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
             sendSocket(StashGraphQL.wsSubscribe(id: "jobs", query: StashGraphQL.jobsSubscription), generation: generation)
             sendSocket(StashGraphQL.wsSubscribe(id: "logs", query: StashGraphQL.logsSubscription), generation: generation)
         case .ping:
+            StashDebugLog.shared.log(.trace, "websocket", "ping")
             sendSocket(StashGraphQL.wsPong(), generation: generation)
-        case .next(_, let payload):
+        case .next(let id, let payload):
+            let snippet = String(StashHTTPFraming.redact(String(decoding: payload, as: UTF8.self)).prefix(400))
+            StashDebugLog.shared.log(.trace, "websocket", "next \(id) \(snippet)")
             deliver(payload)
         case .error(let message), .connectionError(let message):
             failSocket(message, generation: generation)
@@ -1074,4 +1135,64 @@ extension StashClient {
     fileprivate static let runPlugin = "mutation RunPlugin($plugin: ID!, $task: String) { runPluginTask(plugin_id: $plugin, task_name: $task) }"
     fileprivate static let stopJob = "mutation Stop($id: ID!) { stopJob(job_id: $id) }"
     fileprivate static let stopAll = "mutation { stopAllJobs }"
+    fileprivate static let createTagMutation = "mutation CreateTag($input: TagCreateInput!) { tagCreate(input: $input) { id } }"
+    fileprivate static let deleteTagMutation = "mutation DeleteTag($id: ID!) { tagDestroy(input: { id: $id }) }"
+}
+
+private final class HeaderProbe: NSObject, URLSessionDataDelegate, URLSessionTaskDelegate {
+    let server: URL
+    let allowUntrusted: Bool
+    private var continuation: CheckedContinuation<Int, Error>?
+    private(set) var response: HTTPURLResponse?
+    private var finished = false
+
+    init(server: URL, allowUntrusted: Bool) {
+        self.server = server
+        self.allowUntrusted = allowUntrusted
+    }
+
+    func run(session: URLSession, request: URLRequest) async throws -> Int {
+        try await withCheckedThrowingContinuation { continuation in
+            self.continuation = continuation
+            session.dataTask(with: request).resume()
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        self.response = response as? HTTPURLResponse
+        completionHandler(.cancel)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let status = response?.statusCode ?? 0
+        finish(status: status, error: status == 0 ? error : nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        StashTrust.decide(challenge: challenge, server: server, allowUntrusted: allowUntrusted, completion: completionHandler)
+    }
+
+    private func finish(status: Int, error: Error?) {
+        objc_sync_enter(self)
+        let already = finished
+        finished = true
+        let continuation = self.continuation
+        self.continuation = nil
+        objc_sync_exit(self)
+        guard !already else { return }
+        if let error, status == 0 {
+            continuation?.resume(throwing: error)
+        } else {
+            continuation?.resume(returning: status)
+        }
+    }
 }

@@ -12,6 +12,7 @@ struct LibraryHome: View {
             NavigationLink("Markers") { MarkerBrowser() }
         }
         .navigationTitle("Library")
+        .debugScreen("Library")
         .navigationDestination(for: Nav.self) { StashDestination(nav: $0) }
     }
 }
