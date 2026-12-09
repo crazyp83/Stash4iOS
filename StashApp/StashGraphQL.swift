@@ -247,10 +247,12 @@ public enum StashGraphQL {
     /// First matching source only, which is how Stash's identify task is defined.
     public static func identifyInput(scraperID: String?, stashBoxEndpoint: String?) -> [String: Any]? {
         var source: [String: Any] = [:]
-        if let scraperID, !scraperID.isEmpty {
-            source["scraper_id"] = scraperID
-        } else if let stashBoxEndpoint, !stashBoxEndpoint.isEmpty {
-            source["stash_box_endpoint"] = stashBoxEndpoint
+        let scraper = scraperID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let endpoint = stashBoxEndpoint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !scraper.isEmpty {
+            source["scraper_id"] = scraper
+        } else if !endpoint.isEmpty {
+            source["stash_box_endpoint"] = endpoint
         } else {
             return nil
         }
