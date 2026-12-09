@@ -6,6 +6,9 @@ import Security
 /// system trust. The settings switch accepts a different certificate for that
 /// host and port, and for nowhere else.
 enum StashTrust {
+    /// Last handshake, with the certificate name and whether the system trusted it. No secrets.
+    static var lastTLS = "No TLS handshake yet"
+
     static func matches(host: String, port: Int, server: URL) -> Bool {
         guard let serverHost = server.host, host.caseInsensitiveCompare(serverHost) == .orderedSame else { return false }
         let expectedPort = server.port ?? (server.scheme?.lowercased() == "https" ? 443 : 80)
@@ -25,16 +28,29 @@ enum StashTrust {
         }
         var error: CFError?
         let systemOK = SecTrustEvaluateWithError(trust, &error)
+        let space = challenge.protectionSpace
+        let accepted = !systemOK && allowUntrusted && server != nil && matches(host: space.host, port: space.port, server: server!)
+        noteTLS(challenge, systemOK: systemOK, accepted: accepted)
         if systemOK || !allowUntrusted || server == nil {
             completion(.performDefaultHandling, nil)
             return
         }
-        let space = challenge.protectionSpace
-        if let server, matches(host: space.host, port: space.port, server: server) {
+        if accepted {
             completion(.useCredential, URLCredential(trust: trust))
         } else {
             completion(.performDefaultHandling, nil)
         }
+    }
+
+    private static func noteTLS(_ challenge: URLAuthenticationChallenge, systemOK: Bool, accepted: Bool) {
+        let space = challenge.protectionSpace
+        var cert = ""
+        if let trust = space.serverTrust,
+           let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+           let first = chain.first {
+            cert = SecCertificateCopySubjectSummary(first) as String? ?? ""
+        }
+        lastTLS = "\(space.host):\(space.port) protocol=\(space.protocol ?? "https") systemTrust=\(systemOK) privateCert=\(accepted) cert=\(cert)"
     }
 
     /// TCP, or TLS. When the certificate switch is on, the saved host may use its own certificate.

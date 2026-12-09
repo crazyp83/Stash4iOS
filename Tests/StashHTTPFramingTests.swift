@@ -55,6 +55,33 @@ final class StashHTTPFramingTests: XCTestCase {
         XCTAssertTrue(query.contains("apikey=[redacted]"))
     }
 
+    func testRedactsPasswordsTokensAndVariableJSON() {
+        let line = StashHTTPFraming.redact("password=hunter2 token: abc session=xyz")
+        XCTAssertFalse(line.contains("hunter2"))
+        XCTAssertFalse(line.contains("abc"))
+        XCTAssertFalse(line.contains("xyz"))
+        let json = StashHTTPFraming.redactJSON([
+            "title": "keep",
+            "password": "hunter2",
+            "nested": ["apiKey": "super-secret"]
+        ])
+        XCTAssertTrue(json.contains("keep"))
+        XCTAssertFalse(json.contains("hunter2"))
+        XCTAssertFalse(json.contains("super-secret"))
+        XCTAssertTrue(json.contains("[redacted]"))
+    }
+
+    func testDecodingPathNamesTheMissingField() {
+        struct Box: Decodable { let name: String }
+        do {
+            _ = try JSONDecoder().decode(Box.self, from: Data("{}".utf8))
+            XCTFail("expected a decode failure")
+        } catch {
+            let path = StashHTTPFraming.decodingPath(error)
+            XCTAssertTrue(path.contains("name"))
+        }
+    }
+
     func testReferencedAssetsSkipIconAndKeepModuleScript() {
         let html = """
         <link rel="shortcut icon" href="data:,">
