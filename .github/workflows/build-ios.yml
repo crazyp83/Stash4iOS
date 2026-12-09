@@ -15,7 +15,133 @@ permissions:
   contents: write
 
 jobs:
+  simulator:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Test response framing
+      run: swift test
+
+    - name: Install build tools
+      run: brew install xcodegen ffmpeg
+
+    - name: Create disposable credentials
+      run: |
+        set -euo pipefail
+        password="$(openssl rand -hex 16)"
+        echo "::add-mask::$password"
+        echo "STASH_UI_PASSWORD=$password" >> "$GITHUB_ENV"
+        echo "STASH_UI_USER=stashuitest" >> "$GITHUB_ENV"
+        echo "STASH_UI_URL=http://127.0.0.1:9999" >> "$GITHUB_ENV"
+        echo "STASH_UI_ROOT=$RUNNER_TEMP/stash-uitest" >> "$GITHUB_ENV"
+        echo "STASH_UI_ARTIFACTS=$RUNNER_TEMP/uitest-artifacts" >> "$GITHUB_ENV"
+        mkdir -p "$RUNNER_TEMP/uitest-artifacts"
+
+    - name: Start disposable Stash
+      run: bash scripts/ci-stash-server.sh start
+
+    - name: Generate Xcode project
+      run: xcodegen generate
+
+    - name: Choose an iPhone simulator
+      id: simulator
+      run: |
+        set -euo pipefail
+        udid="$(xcrun simctl list devices available -j | python3 -c '
+        import json, sys
+        data = json.load(sys.stdin)
+        chosen = None
+        for runtime, devices in data.get("devices", {}).items():
+            if "iOS" not in runtime:
+                continue
+            for device in devices:
+                if device.get("isAvailable") and str(device.get("name", "")).startswith("iPhone"):
+                    chosen = device["udid"]
+                    print(device["name"], runtime, file=sys.stderr)
+                    break
+            if chosen:
+                break
+        if not chosen:
+            raise SystemExit("no iPhone simulator is available")
+        print(chosen)
+        ')"
+        echo "udid=$udid" >> "$GITHUB_OUTPUT"
+        xcrun simctl boot "$udid" || true
+        xcrun simctl bootstatus "$udid" -b
+
+    - name: Test on the iOS Simulator
+      run: |
+        set -euo pipefail
+        xcodebuild test \
+          -project StashApp.xcodeproj \
+          -scheme StashApp \
+          -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+          -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+          -resultBundlePath "$RUNNER_TEMP/StashUI.xcresult" \
+          -parallel-testing-enabled NO \
+          CODE_SIGNING_ALLOWED=YES \
+          CODE_SIGNING_REQUIRED=NO \
+          "CODE_SIGN_IDENTITY=-" \
+          "DEVELOPMENT_TEAM=" \
+          CODE_SIGN_STYLE=Automatic
+
+    - name: Collect simulator artifacts
+      if: always()
+      run: |
+        set -euo pipefail
+        mkdir -p artifacts
+        if [[ -d "$STASH_UI_ARTIFACTS" ]]; then
+          cp -R "$STASH_UI_ARTIFACTS" artifacts/screenshots || true
+        fi
+        container="$(xcrun simctl get_app_container "${{ steps.simulator.outputs.udid }}" com.crazyp83.stash4ios data || true)"
+        if [[ -n "$container" && -d "$container/Library/Application Support/StashDebug" ]]; then
+          cp -R "$container/Library/Application Support/StashDebug" artifacts/StashDebug
+          if [[ -f artifacts/StashDebug/current.log ]]; then
+            gzip -c artifacts/StashDebug/current.log > artifacts/stash-debug.log.gz
+          fi
+          if [[ -f artifacts/StashDebug/self-test-report.txt ]]; then
+            cp artifacts/StashDebug/self-test-report.txt artifacts/self-test-report.txt
+          fi
+        fi
+        if [[ -d "$RUNNER_TEMP/StashUI.xcresult" ]]; then
+          cp -R "$RUNNER_TEMP/StashUI.xcresult" artifacts/StashUI.xcresult
+        fi
+
+    - name: Require a passing self-test report
+      if: always()
+      run: |
+        set -euo pipefail
+        if [[ ! -f artifacts/self-test-report.txt ]]; then
+          echo "the self-test report was not written"
+          exit 1
+        fi
+        if grep -q '^FAIL ' artifacts/self-test-report.txt; then
+          echo "self-test reported a failure"
+          grep '^FAIL ' artifacts/self-test-report.txt
+          exit 1
+        fi
+        echo "self-test report has no failures"
+        head -n 5 artifacts/self-test-report.txt
+
+    - name: Upload simulator artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: simulator-tests
+        path: artifacts
+        if-no-files-found: warn
+
+    - name: Stop disposable Stash
+      if: always()
+      run: bash scripts/ci-stash-server.sh stop
+
   build:
+    needs: simulator
     runs-on: macos-latest
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true

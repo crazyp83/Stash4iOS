@@ -1,3 +1,4 @@
+import LocalAuthentication
 import SwiftUI
 
 @main
@@ -20,9 +21,19 @@ struct StashIOSApp: App {
 struct RootView: View {
     @EnvironmentObject private var store: StashStore
     @Environment(\.scenePhase) private var scenePhase
+    @State private var locked = StashSettings.faceIDLock
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
+            if store.offline {
+                Text("Offline")
+                    .font(.footnote.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+                    .background(.orange)
+                    .foregroundStyle(.black)
+                    .accessibilityIdentifier("offlineBanner")
+            }
             switch store.phase {
             case .checking:
                 ProgressView("Connecting")
@@ -63,8 +74,19 @@ struct RootView: View {
                 store.appEnteredBackground()
             case .active:
                 store.appEnteredForeground()
+                if StashSettings.faceIDLock { locked = true; Task { await unlock() } }
             default:
                 break
+            }
+        }
+        .overlay {
+            if locked && StashSettings.faceIDLock {
+                VStack(spacing: 12) {
+                    Text("Stash is locked")
+                    Button("Unlock") { Task { await unlock() } }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.background)
             }
         }
         .alert("Stash", isPresented: messagePresented) {
@@ -111,6 +133,17 @@ struct RootView: View {
         )
     }
 
+    private func unlock() async {
+        let context = LAContext()
+        var failure: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &failure) else {
+            locked = false
+            return
+        }
+        let ok = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Stash")) ?? false
+        if ok { locked = false }
+    }
+
     private var messagePresented: Binding<Bool> {
         Binding(get: { store.alertMessage != nil }, set: { if !$0 { store.alertMessage = nil } })
     }
@@ -120,7 +153,7 @@ struct MainTabView: View {
     var body: some View {
         TabView {
             NavigationStack {
-                SceneBrowser()
+                HomeView()
                     .navigationDestination(for: Nav.self) { StashDestination(nav: $0) }
             }
             .tabItem { Label("Scenes", systemImage: "film") }
@@ -155,7 +188,6 @@ struct SignInView: View {
     @State private var username = ""
     @State private var password = ""
     @State private var trust = StashSettings.trustServerCertificate
-    @State private var showDebug = false
 
     var body: some View {
         NavigationStack {
@@ -168,6 +200,7 @@ struct SignInView: View {
                         .textInputAutocapitalization(.never)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
+                        .accessibilityIdentifier("serverAddress")
                     Toggle("Trust this server's certificate", isOn: $trust)
                     Text("Only for the address above. Use it for a self-signed or private certificate you expect. It does not trust any other server.")
                         .font(.footnote)
@@ -177,8 +210,11 @@ struct SignInView: View {
                 Section("Password") {
                     TextField("Username", text: $username)
                         .textInputAutocapitalization(.never)
+                        .accessibilityIdentifier("username")
                     SecureField("Password", text: $password)
+                        .accessibilityIdentifier("password")
                     Button("Sign in") { Task { await signIn() } }
+                        .accessibilityIdentifier("signIn")
                         .disabled(store.busy)
                 }
                 Section("API key") {
@@ -187,22 +223,14 @@ struct SignInView: View {
                 Section {
                     Button("Continue without a password") { Task { await store.continueWithoutPassword() } }
                         .disabled(store.busy)
-                    Button("Debug") { showDebug = true }
+                }
+                Section("Advanced") {
+                    NavigationLink("Advanced") { AdvancedSettingsView() }
+                        .accessibilityIdentifier("openAdvanced")
                 }
             }
             .navigationTitle("Stash")
             .debugScreen("Sign in")
-            .sheet(isPresented: $showDebug) {
-                NavigationStack {
-                DebugScreen()
-                    .navigationTitle("Debug")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close") { showDebug = false }
-                        }
-                    }
-                }
-            }
             .onAppear {
                 server = StashSettings.serverURL ?? ""
                 trust = StashSettings.trustServerCertificate

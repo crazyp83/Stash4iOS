@@ -12,6 +12,8 @@ enum StashSettings {
     static let declinedGenerateKey = "declinedAPIKeyGenerate"
     static let debugLoggingKey = "debugLoggingEnabled"
     static let authModeKey = "authMode"
+    static let faceIDLockKey = "faceIDLock"
+    static let cellularResolutionKey = "cellularResolution"
 
     /// `apiKey` sends the Keychain key as the `ApiKey` header. `session` uses the password cookie and does not send the key.
     enum AuthMode: String {
@@ -103,6 +105,17 @@ enum StashSettings {
                 UserDefaults.standard.removeObject(forKey: authModeKey)
             }
         }
+    }
+
+    static var faceIDLock: Bool {
+        get { UserDefaults.standard.bool(forKey: faceIDLockKey) }
+        set { UserDefaults.standard.set(newValue, forKey: faceIDLockKey) }
+    }
+
+    /// HLS `resolution` value used when the network path is marked expensive. `ORIGINAL` means no cap.
+    static var cellularResolution: String {
+        get { UserDefaults.standard.string(forKey: cellularResolutionKey) ?? "STANDARD_HD" }
+        set { UserDefaults.standard.set(newValue, forKey: cellularResolutionKey) }
     }
 
     static var usesAPIKey: Bool {

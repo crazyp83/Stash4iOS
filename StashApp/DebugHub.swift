@@ -2,6 +2,7 @@ import Network
 import SwiftUI
 
 struct DebugHub: View {
+    @EnvironmentObject private var store: StashStore
     @StateObject private var tests = StashSelfTest.shared
     @State private var page = 0
     @State private var search = ""
@@ -112,11 +113,19 @@ struct DebugHub: View {
         List {
             Section {
                 Toggle("Include write tests", isOn: $tests.includeWrites)
+                    .accessibilityIdentifier("includeWriteTests")
                 Text("Write tests are off unless you turn this on. They change one scene and then put the same fields back, add a temporary tag and remove it, and create a marker and delete that marker. They never scan, clean, generate, or delete existing scenes. Server hook plugins, such as RenameFile, can still run when the test scene is updated.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button(tests.running ? "Running" : "Run all tests") { Task { await tests.runAll() } }
                     .disabled(tests.running)
+                    .accessibilityIdentifier("runAllTests")
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
+                    Button("Simulate offline") { store.setOfflineForTest(true) }
+                        .accessibilityIdentifier("simulateOffline")
+                    Button("Simulate online") { store.setOfflineForTest(false) }
+                        .accessibilityIdentifier("simulateOnline")
+                }
             }
             Section("One area") {
                 ForEach(["Auth", "Scenes", "Playback", "Library", "Tasks", "Search"], id: \.self) { area in

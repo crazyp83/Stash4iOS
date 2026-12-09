@@ -2,12 +2,34 @@ import AVKit
 import Combine
 import SwiftUI
 
+struct HomeView: View {
+    var body: some View {
+        List {
+            NavigationLink("Continue watching") {
+                SceneBrowser(title: "Continue watching", preset: .continueWatching)
+            }
+            NavigationLink("Recently added") {
+                SceneBrowser(title: "Recently added", preset: .recent)
+            }
+            NavigationLink("Random") {
+                SceneBrowser(title: "Random", preset: .random)
+            }
+            NavigationLink("All scenes") { SceneBrowser() }
+                .accessibilityIdentifier("allScenes")
+        }
+        .navigationTitle("Home")
+        .debugScreen("Home")
+    }
+}
+
 struct SceneBrowser: View {
+    enum Preset { case none, continueWatching, recent, random }
     var lockedPerformerID: String?
     var lockedStudioID: String?
     var lockedTagID: String?
     var lockedGroupID: String?
     var title = "Scenes"
+    var preset: Preset = .none
 
     @StateObject private var model = PageModel<StashScene>()
     @State private var query = ""
@@ -33,7 +55,7 @@ struct SceneBrowser: View {
             String(draft.ratingAtLeast),
             String(draft.organized),
             draft.dateFrom, draft.dateTo, draft.resolution,
-            draft.durationMin, draft.durationMax, draft.oCounter,
+            draft.durationMin, draft.durationMax, draft.oCounter, String(draft.watched),
             draft.includeChildTags ? "1" : "0"
         ].joined(separator: "|")
     }
@@ -75,6 +97,20 @@ struct SceneBrowser: View {
             SceneFilterSheet(draft: $draft, saved: saved)
         }
         .task(id: loadKey) { await reload() }
+        .onAppear {
+            switch preset {
+            case .continueWatching:
+                sort = "resume_time"
+                direction = "DESC"
+            case .recent:
+                sort = "created_at"
+                direction = "DESC"
+            case .random:
+                sort = "random"
+            case .none:
+                break
+            }
+        }
         .task {
             grid = storedGrid
             saved = (try? await StashClient.shared.savedFilters(mode: "SCENES")) ?? []
@@ -86,6 +122,9 @@ struct SceneBrowser: View {
             }
         }
         .onChange(of: grid) { _, newValue in storedGrid = newValue }
+        .onChange(of: model.items.map(\.id)) { _, ids in
+            StashPlayback.shared.sceneIDs = ids
+        }
     }
 
     private func sceneLink(_ scene: StashScene, card: Bool) -> some View {
@@ -97,6 +136,7 @@ struct SceneBrowser: View {
             }
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("scene-\(scene.displayTitle)")
         .task { await model.loadMoreIfNeeded(currentID: scene.id, fetch: fetch) }
     }
 
@@ -175,6 +215,9 @@ struct SceneBrowser: View {
         sceneQuery.durationMin = Int(draft.durationMin)
         sceneQuery.durationMax = Int(draft.durationMax)
         sceneQuery.oCounterGreaterThan = Int(draft.oCounter)
+        if preset == .continueWatching { sceneQuery.resumeGreaterThan = 0 }
+        if draft.watched == 1 { sceneQuery.playCountAtLeast = 1 }
+        if draft.watched == 2 { sceneQuery.unwatched = true }
         return sceneQuery
     }
 
@@ -209,6 +252,7 @@ struct SceneFilterDraft {
     var durationMin = ""
     var durationMax = ""
     var oCounter = ""
+    var watched = 0
     var includeChildTags = true
     var savedID: String?
     var savedSort: String?
@@ -271,6 +315,11 @@ private struct SceneFilterSheet: View {
                         .keyboardType(.numberPad)
                     TextField("O counter greater than", text: $draft.oCounter)
                         .keyboardType(.numberPad)
+                    Picker("Watched", selection: $draft.watched) {
+                        Text("Any").tag(0)
+                        Text("Watched").tag(1)
+                        Text("Unwatched").tag(2)
+                    }
                 }
             }
             .navigationTitle("Filters")
@@ -350,6 +399,7 @@ private struct SceneCard: View {
                 .frame(height: 110)
                 .frame(maxWidth: .infinity)
                 .clipShape(RoundedRectangle(cornerRadius: 10))
+                .overlay(alignment: .bottom) { ResumeBar(scene: scene) }
             Text(scene.displayTitle).font(.subheadline).lineLimit(2)
             Text(scene.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
         }
@@ -365,6 +415,7 @@ private struct SceneRow: View {
             RemoteImage(url: StashClient.shared.mediaURL(scene.paths?.screenshot))
                 .frame(width: 96, height: 64)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(alignment: .bottom) { ResumeBar(scene: scene) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(scene.displayTitle).lineLimit(2)
                 Text(scene.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -380,6 +431,9 @@ struct SceneDetailView: View {
     @State private var error: String?
     @State private var editing = false
     @State private var playURL: PlayTarget?
+    @State private var lastPlay: PlayTarget?
+    @State private var nextSceneID: String?
+    @ObservedObject private var playback = StashPlayback.shared
     @State private var addingMarker = false
 
     var body: some View {
@@ -393,15 +447,43 @@ struct SceneDetailView: View {
                         .frame(height: 220)
                         .frame(maxWidth: .infinity)
                         .listRowInsets(EdgeInsets())
-                    Button("Play") {
-                        if let url = preferredStream(scene) { playURL = PlayTarget(url: url) }
-                    }
-                        .disabled(preferredStream(scene) == nil)
-                    if let hls = hlsStream(scene) {
-                        Button("Play HLS") { playURL = PlayTarget(url: hls) }
-                    }
-                    if let preview = StashClient.shared.mediaURL(scene.paths?.preview) {
-                        Button("Play preview") { playURL = PlayTarget(url: preview) }
+                    let decision = StashHTTPFraming.resumeDecision(
+                        resume: scene.resumeTime ?? 0,
+                        duration: scene.files?.compactMap(\.duration).first ?? 0
+                    )
+                    if decision.showsResume {
+                        Button("Resume from \(StashFormat.clock(decision.startAt))") {
+                            play(scene, forced: nil, startAt: decision.startAt, resumeNote: decision.reason)
+                        }
+                        .accessibilityIdentifier("resumeButton")
+                        .disabled(playbackChoice(scene, forced: nil) == nil)
+                        .contextMenu {
+                            if directURL(scene) != nil {
+                                Button("Play direct") { play(scene, forced: .direct, startAt: decision.startAt, resumeNote: decision.reason) }
+                            }
+                            if hlsURL(scene) != nil {
+                                Button("Play HLS") { play(scene, forced: .hls, startAt: decision.startAt, resumeNote: decision.reason) }
+                            }
+                        }
+                        Button("Start from beginning") {
+                            Task { await startFromBeginning(scene) }
+                        }
+                        .accessibilityIdentifier("startFromBeginning")
+                        .disabled(playbackChoice(scene, forced: nil) == nil)
+                    } else {
+                        Button("Play") {
+                            play(scene, forced: nil, startAt: 0, resumeNote: decision.reason)
+                        }
+                        .accessibilityIdentifier("playButton")
+                        .disabled(playbackChoice(scene, forced: nil) == nil)
+                        .contextMenu {
+                            if directURL(scene) != nil {
+                                Button("Play direct") { play(scene, forced: .direct, startAt: 0, resumeNote: decision.reason) }
+                            }
+                            if hlsURL(scene) != nil {
+                                Button("Play HLS") { play(scene, forced: .hls, startAt: 0, resumeNote: decision.reason) }
+                            }
+                        }
                     }
                 }
                 Section("Details") {
@@ -411,7 +493,6 @@ struct SceneDetailView: View {
                     LabeledContent("Organized", value: (scene.organized ?? false) ? "Yes" : "No")
                     LabeledContent("O counter", value: "\(scene.oCounter ?? 0)")
                     LabeledContent("Play count", value: "\(scene.playCount ?? 0)")
-                    if let resume = scene.resumeTime { LabeledContent("Resume", value: StashFormat.clock(resume)) }
                     if let details = scene.details, !details.isEmpty { Text(details) }
                     counterButtons(scene)
                 }
@@ -470,20 +551,48 @@ struct SceneDetailView: View {
         .toolbar {
             if scene != nil {
                 Button("Edit") { editing = true }
+                    .accessibilityIdentifier("editScene")
             }
         }
         .refreshable { await load() }
         .task { await load() }
         .sheet(isPresented: $editing) {
             if let scene {
-                SceneEditView(scene: scene) { await load() }
+                SceneEditView(scene: scene, onSaved: { await load() }, onOptimistic: { updated in
+                    scene = updated
+                }, onRollback: { previous, message in
+                    scene = previous
+                    error = message
+                })
             }
         }
         .sheet(isPresented: $addingMarker) {
             MarkerCreateView(sceneID: id) { await load() }
         }
         .fullScreenCover(item: $playURL) { target in
-            PlayerScreen(sceneID: id, url: target.url, resume: scene?.resumeTime)
+            PlayerScreen(
+                sceneID: id,
+                url: target.url,
+                fallback: target.fallback,
+                badge: target.badge,
+                resume: target.startAt,
+                duration: scene?.files?.compactMap(\.duration).first ?? 0,
+                markers: scene?.sceneMarkers ?? []
+            )
+        }
+        .onChange(of: playURL) { _, target in
+            if let target { lastPlay = target }
+        }
+        .onChange(of: playback.restoreToken) { _, _ in
+            if playURL == nil { playURL = lastPlay }
+        }
+        .onChange(of: playback.requestedScene) { _, id in
+            guard let id else { return }
+            playback.requestedScene = nil
+            nextSceneID = id
+        }
+        .navigationDestination(item: $nextSceneID) { next in
+            SceneDetailView(id: next)
         }
     }
 
@@ -497,27 +606,96 @@ struct SceneDetailView: View {
         .buttonStyle(.bordered)
     }
 
-    private func preferredStream(_ scene: StashScene) -> URL? {
-        if let match = streams.first(where: { ($0.mimeType ?? "").localizedCaseInsensitiveContains("mp4") }) {
-            return StashClient.shared.mediaURL(match.url)
-        }
-        if let first = streams.first {
-            return StashClient.shared.mediaURL(first.url)
+    private enum ForcedPlay {
+        case direct
+        case hls
+    }
+
+    private func namedStreams() -> [StashHTTPFraming.NamedStream] {
+        streams.map { StashHTTPFraming.NamedStream(label: $0.label ?? "", mimeType: $0.mimeType ?? "", url: $0.url) }
+    }
+
+    private func directURL(_ scene: StashScene) -> URL? {
+        if let raw = StashHTTPFraming.directStreamURL(namedStreams()) {
+            return StashClient.shared.mediaURL(raw)
         }
         return StashClient.shared.mediaURL(scene.paths?.stream)
     }
 
-    private func hlsStream(_ scene: StashScene) -> URL? {
-        if let match = streams.first(where: {
-            let mime = ($0.mimeType ?? "").lowercased()
-            return mime.contains("mpegurl") || $0.url.contains("m3u8")
-        }) {
-            return StashClient.shared.mediaURL(match.url)
+    private func hlsURL(_ scene: StashScene) -> URL? {
+        let raw: String?
+        if let listed = StashHTTPFraming.hlsStreamURL(namedStreams()) {
+            raw = listed
+        } else if let stream = StashClient.shared.mediaURL(scene.paths?.stream), stream.absoluteString.hasSuffix("/stream") {
+            raw = stream.absoluteString + ".m3u8"
+        } else {
+            raw = nil
         }
-        guard let stream = StashClient.shared.mediaURL(scene.paths?.stream) else { return nil }
-        let text = stream.absoluteString
-        guard text.hasSuffix("/stream") else { return nil }
-        return URL(string: text + ".m3u8")
+        guard let raw, var url = StashClient.shared.mediaURL(raw) ?? URL(string: raw) else { return nil }
+        url = StashPlayback.applyCellularCap(url)
+        return url
+    }
+
+    private func fileDecision(_ scene: StashScene) -> StashHTTPFraming.DirectPlayDecision {
+        let file = scene.files?.first
+        return StashHTTPFraming.directPlayDecision(
+            format: file?.format ?? "",
+            videoCodec: file?.videoCodec ?? "",
+            audioCodec: file?.audioCodec ?? ""
+        )
+    }
+
+    private func playbackChoice(_ scene: StashScene, forced: ForcedPlay?) -> PlayTarget? {
+        let decision = fileDecision(scene)
+        let direct = directURL(scene)
+        let hls = hlsURL(scene)
+        switch forced {
+        case .direct:
+            guard let direct else { return nil }
+            return PlayTarget(url: direct, fallback: hls, badge: "Direct")
+        case .hls:
+            guard let hls else { return nil }
+            return PlayTarget(url: hls, fallback: nil, badge: "HLS")
+        case nil:
+            if decision.playDirect, let direct {
+                return PlayTarget(url: direct, fallback: hls, badge: "Direct")
+            }
+            if let hls {
+                return PlayTarget(url: hls, fallback: nil, badge: "HLS")
+            }
+            if let direct {
+                return PlayTarget(url: direct, fallback: nil, badge: "Direct")
+            }
+            return nil
+        }
+    }
+
+    private func play(_ scene: StashScene, forced: ForcedPlay?, startAt: Double, resumeNote: String) {
+        guard var choice = playbackChoice(scene, forced: forced) else { return }
+        choice.startAt = startAt
+        let decision = fileDecision(scene)
+        let forcedName: String
+        switch forced {
+        case .direct: forcedName = " forced direct"
+        case .hls: forcedName = " forced hls"
+        case nil: forcedName = ""
+        }
+        StashDebugLog.shared.log(.debug, "player", "play \(choice.badge) \(decision.reason); \(resumeNote)\(forcedName)")
+        playURL = choice
+    }
+
+    private func startFromBeginning(_ scene: StashScene) async {
+        StashDebugLog.shared.log(.debug, "player", "start from beginning scene \(scene.id)")
+        do {
+            try await StashClient.shared.saveActivity(id: scene.id, resume: 0, playDuration: nil)
+            if var current = self.scene {
+                current.resumeTime = 0
+                self.scene = current
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+        play(scene, forced: nil, startAt: 0, resumeNote: "start from beginning")
     }
 
     private func load() async {
@@ -564,6 +742,8 @@ struct SceneDetailView: View {
 private struct SceneEditView: View {
     let scene: StashScene
     let onSaved: () async -> Void
+    let onOptimistic: (StashScene) -> Void
+    let onRollback: (StashScene, String) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
     @State private var details: String
@@ -580,10 +760,13 @@ private struct SceneEditView: View {
     @State private var picking: SceneEditPick?
     @State private var error: String?
     @State private var saving = false
+    @State private var confirmDelete = false
 
-    init(scene: StashScene, onSaved: @escaping () async -> Void) {
+    init(scene: StashScene, onSaved: @escaping () async -> Void, onOptimistic: @escaping (StashScene) -> Void, onRollback: @escaping (StashScene, String) -> Void) {
         self.scene = scene
         self.onSaved = onSaved
+        self.onOptimistic = onOptimistic
+        self.onRollback = onRollback
         _title = State(initialValue: scene.title ?? "")
         _details = State(initialValue: scene.details ?? "")
         _date = State(initialValue: scene.date ?? "")
@@ -603,6 +786,7 @@ private struct SceneEditView: View {
             Form {
                 if let error { Text(error).foregroundStyle(.red) }
                 TextField("Title", text: $title)
+                    .accessibilityIdentifier("sceneTitle")
                 TextField("Details", text: $details, axis: .vertical)
                 TextField("Date (yyyy-mm-dd)", text: $date)
                 TextField("Resume time (seconds)", text: $resume).keyboardType(.numberPad)
@@ -614,13 +798,23 @@ private struct SceneEditView: View {
                 Button("Tags") { picking = .tags }
                 Button("Performers") { picking = .performers }
                 Button("Studio") { picking = .studio }
+                Button("Identify this scene") { Task { await identify() } }
+                Button("Delete scene", role: .destructive) { confirmDelete = true }
             }
             .navigationTitle("Edit scene")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { Task { await save() } }.disabled(saving)
+                    Button("Save") { Task { await save() } }
+                        .disabled(saving)
+                        .accessibilityIdentifier("saveScene")
                 }
+            }
+            .confirmationDialog("Delete this scene from Stash?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("Delete scene", role: .destructive) { Task { await deleteScene() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("The scene record is removed. The video file is kept.")
             }
             .sheet(item: $picking) { kind in
                 switch kind {
@@ -658,12 +852,42 @@ private struct SceneEditView: View {
         fields["date"] = date.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? NSNull() : date
         fields["rating100"] = rating > 0 ? Int(rating) : NSNull()
         fields["studio_id"] = studioIDs.first ?? NSNull()
+        var updated = scene
+        updated.title = title
+        updated.details = details
+        updated.date = date
+        updated.organized = organized
+        updated.rating100 = rating > 0 ? Int(rating) : nil
+        onOptimistic(updated)
+        dismiss()
         do {
             try await StashClient.shared.updateScene(id: scene.id, fields: fields)
             if let seconds = Double(resume.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 try await StashClient.shared.saveResume(id: scene.id, seconds: seconds)
             }
             await onSaved()
+        } catch {
+            onRollback(scene, error.localizedDescription)
+        }
+    }
+
+    private func identify() async {
+        do {
+            let scrapers = try await StashClient.shared.scrapers()
+            guard let scraper = scrapers.first else {
+                error = "This server has no scrapers."
+                return
+            }
+            try await StashClient.shared.identifyScene(id: scene.id, scraperID: scraper.id)
+            error = "Identify started with \(scraper.name ?? scraper.id). Watch Tasks for progress."
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func deleteScene() async {
+        do {
+            try await StashClient.shared.deleteScene(id: scene.id)
             dismiss()
         } catch {
             self.error = error.localizedDescription
@@ -727,75 +951,440 @@ private struct MarkerCreateView: View {
 private struct PlayerScreen: View {
     let sceneID: String
     let url: URL
-    let resume: Double?
+    let fallback: URL?
+    let badge: String
+    let resume: Double
+    let duration: Double
+    let markers: [StashMarker]
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
+    @State private var activeURL: URL?
+    @State private var activeBadge = ""
     @State private var counted = false
     @State private var droppedKey = false
+    @State private var fellBack = false
+    @State private var frameLogged = false
+    @State private var playbackBegan = Date()
     @State private var watcher: AnyCancellable?
+    @State private var trackWatch: Task<Void, Never>?
+    @StateObject private var activity = PlaybackActivity()
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
             if let player {
-                VideoPlayer(player: player).ignoresSafeArea()
+                PlayerLayer(player: player, sceneID: sceneID)
+                    .ignoresSafeArea()
             }
-            Button("Close") { dismiss() }
-                .buttonStyle(.borderedProminent)
-                .padding()
+            VStack(alignment: .leading, spacing: 8) {
+                Button("Close") { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("closePlayer")
+                Button("Start over") {
+                    Task { await activity.startOver() }
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("playerStartOver")
+                HStack {
+                    Button("-10s") { skip(-10) }
+                    Button("+10s") { skip(10) }
+                    Menu("Speed") {
+                        ForEach([0.5, 1.0, 1.25, 1.5, 2.0], id: \.self) { speed in
+                            Button("\(speed, specifier: "%.2g")×") { player?.rate = Float(speed) }
+                        }
+                    }
+                    Menu("Chapters") {
+                        if markers.isEmpty { Text("No markers") }
+                        ForEach(markers) { marker in
+                            Button("\(StashFormat.clock(marker.seconds ?? 0)) \(marker.title ?? "Marker")") {
+                                if let seconds = marker.seconds {
+                                    player?.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+                                }
+                            }
+                        }
+                    }
+                    Button("O") { Task { try? await StashClient.shared.sceneAddO(id: sceneID) } }
+                    Button("Next") {
+                        if let next = StashPlayback.shared.nextScene(after: sceneID) {
+                            StashPlayback.shared.requestedScene = next
+                            dismiss()
+                        }
+                    }
+                    .disabled(StashPlayback.shared.nextScene(after: sceneID) == nil)
+                }
+                Text(activeBadge.isEmpty ? badge : activeBadge)
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(.ultraThinMaterial, in: Capsule())
+            }
+            .padding()
         }
-        .onAppear { start(includeKey: true) }
-        .onDisappear(perform: stop)
+        .onAppear {
+            activeBadge = badge
+            activity.sceneID = sceneID
+            activity.duration = duration
+            activity.bindFlush()
+            start(url, includeKey: true, seek: resume)
+            activity.attach(player)
+            activity.startTicking()
+        }
+        .onDisappear {
+            activity.flush(reason: "close")
+            if StashPlayback.shared.pictureInPictureActive || UIApplication.shared.applicationState != .active {
+                StashPlayback.shared.holdForBackground()
+                StashDebugLog.shared.log(.debug, "player", "keeping playback for picture in picture scene \(sceneID)")
+                return
+            }
+            stop()
+        }
     }
 
-    private func start(includeKey: Bool) {
-        if includeKey, player != nil { return }
-        try? AVAudioSession.sharedInstance().setCategory(.playback)
-        try? AVAudioSession.sharedInstance().setActive(true)
-        let created = AVPlayer(playerItem: StashClient.shared.playerItem(for: url, includeKey: includeKey))
+    private func start(_ target: URL, includeKey: Bool, seek: Double?) {
+        if includeKey, player != nil, activeURL == target { return }
+        try? StashPlayback.prepareSession()
+        activeURL = target
+        let item = StashClient.shared.playerItem(for: target, includeKey: includeKey)
+        item.preferredForwardBufferDuration = (seek ?? 0) > 1 ? 2 : 8
+        let created = AVPlayer(playerItem: item)
+        created.automaticallyWaitsToMinimizeStalling = false
+        StashPlayback.shared.controller.player = created
         player = created
-        if includeKey, let resume, resume > 1 {
-            created.seek(to: CMTime(seconds: resume, preferredTimescale: 600))
-        }
-        StashDebugLog.shared.log(.info, "player", "start scene \(sceneID)")
+        activity.attach(created)
+        playbackBegan = Date()
+        frameLogged = false
+        StashDebugLog.shared.log(.info, "player", "start scene \(sceneID) \(activeBadge)")
         watcher = created.publisher(for: \.timeControlStatus)
             .receive(on: DispatchQueue.main)
             .sink { status in
                 StashDebugLog.shared.log(.debug, "player", "timeControl \(status.rawValue) scene \(sceneID)")
-                if let error = created.currentItem?.error {
-                    StashDebugLog.shared.log(.error, "player", error.localizedDescription)
+                if created.currentItem?.status == .failed || created.currentItem?.error != nil {
+                    if let error = created.currentItem?.error {
+                        StashDebugLog.shared.log(.error, "player", error.localizedDescription)
+                    }
                     if includeKey, !droppedKey, StashSettings.usesAPIKey, StashSettings.hasSessionCookie {
                         droppedKey = true
                         StashDebugLog.shared.log(.debug, "auth", "playback rejected the API key; retrying with the session cookie")
-                        start(includeKey: false)
+                        let seconds = created.currentTime().seconds
+                        start(target, includeKey: false, seek: seconds.isFinite && seconds > 1 ? seconds : seek)
                         return
                     }
+                    switchToHLS(from: created, fallbackSeek: seek)
+                    return
+                }
+                if status == .paused {
+                    activity.flush(reason: "pause")
                 }
                 if status == .playing, !counted {
                     counted = true
+                    if !frameLogged {
+                        frameLogged = true
+                        let ms = Int(Date().timeIntervalSince(playbackBegan) * 1000)
+                        StashDebugLog.shared.log(.debug, "player", "first frame \(ms)ms scene \(sceneID)")
+                    }
                     if let event = created.currentItem?.accessLog()?.events.last {
                         StashDebugLog.shared.log(.debug, "player", "access stalls \(event.numberOfStalls)")
                     }
-                    Task { try? await StashClient.shared.sceneAddPlay(id: sceneID) }
                 }
             }
-        created.play()
+        armTrackWatch(created, includeKey: includeKey, seek: seek)
+        if let seek, seek > 1 {
+            let time = CMTime(seconds: seek, preferredTimescale: 600)
+            let tolerance = CMTime(seconds: 1, preferredTimescale: 600)
+            item.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { _ in
+                DispatchQueue.main.async { created.play() }
+            }
+        } else {
+            created.play()
+        }
+    }
+
+    private func armTrackWatch(_ created: AVPlayer, includeKey: Bool, seek: Double?) {
+        trackWatch?.cancel()
+        guard fallback != nil, !fellBack else { return }
+        trackWatch = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, !fellBack else { return }
+            let tracks = try? await created.currentItem?.asset.loadTracks(withMediaType: .video)
+            let playable = (tracks ?? []).contains { $0.isPlayable }
+            await MainActor.run {
+                guard !fellBack, created.timeControlStatus != .playing, !playable else { return }
+                StashDebugLog.shared.log(.debug, "player", "no playable tracks")
+                switchToHLS(from: created, fallbackSeek: seek)
+            }
+        }
+    }
+
+    private func switchToHLS(from created: AVPlayer, fallbackSeek: Double?) {
+        guard !fellBack, let fallback, activeURL != fallback else { return }
+        fellBack = true
+        trackWatch?.cancel()
+        let seconds = created.currentTime().seconds
+        let position = seconds.isFinite && seconds > 1 ? seconds : fallbackSeek
+        activeBadge = "HLS"
+        StashDebugLog.shared.log(.debug, "player", "direct playback failed; switching to HLS at \(position ?? 0)s")
+        counted = false
+        start(fallback, includeKey: !droppedKey, seek: position)
     }
 
     private func stop() {
         let seconds = player?.currentTime().seconds ?? 0
         StashDebugLog.shared.log(.info, "player", "pause scene \(sceneID)")
         player?.pause()
+        StashPlayback.shared.controller.player = nil
         watcher = nil
+        trackWatch?.cancel()
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
         guard seconds.isFinite, seconds > 1 else { return }
         Task { try? await StashClient.shared.saveResume(id: sceneID, seconds: seconds) }
     }
 }
 
+@MainActor
+final class StashPlayback: ObservableObject {
+    static let shared = StashPlayback()
+
+    let controller: AVPlayerViewController
+    @Published var restoreToken = 0
+    @Published var requestedScene: String?
+    var pictureInPictureActive = false
+    var flushResume: (() -> Void)?
+    var sceneIDs: [String] = []
+
+    func nextScene(after id: String) -> String? {
+        guard let index = sceneIDs.firstIndex(of: id) else { return nil }
+        let next = sceneIDs.index(after: index)
+        guard next < sceneIDs.endIndex else { return nil }
+        return sceneIDs[next]
+    }
+
+    private init() {
+        let controller = AVPlayerViewController()
+        controller.allowsPictureInPicturePlayback = true
+        controller.canStartPictureInPictureAutomaticallyFromInline = true
+        controller.showsPlaybackControls = true
+        self.controller = controller
+    }
+
+    static func prepareSession() throws {
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback, mode: .movie, options: [])
+        try session.setActive(true)
+    }
+
+    /// Keeps the player controller alive if SwiftUI drops the screen while picture in picture is starting.
+    static func applyCellularCap(_ url: URL) -> URL {
+        guard StashNetwork.shared.expensive else { return url }
+        let cap = StashSettings.cellularResolution
+        guard !cap.isEmpty, cap != "ORIGINAL" else { return url }
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var items = components.queryItems ?? []
+        items.removeAll { $0.name == "resolution" }
+        items.append(URLQueryItem(name: "resolution", value: cap))
+        components.queryItems = items
+        return components.url ?? url
+    }
+
+    func holdForBackground() {
+        guard controller.view.window == nil else { return }
+        let root = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow }?
+            .rootViewController
+        guard let root else { return }
+        var host = root
+        while let presented = host.presentedViewController {
+            host = presented
+        }
+        if controller.parent != nil {
+            controller.willMove(toParent: nil)
+            controller.view.removeFromSuperview()
+            controller.removeFromParent()
+        }
+        host.addChild(controller)
+        controller.view.frame = host.view.bounds
+        controller.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        host.view.addSubview(controller.view)
+        controller.didMove(toParent: host)
+    }
+}
+
+private struct PlayerLayer: UIViewControllerRepresentable {
+    let player: AVPlayer
+    let sceneID: String
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(sceneID: sceneID)
+    }
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = StashPlayback.shared.controller
+        if controller.parent != nil {
+            controller.willMove(toParent: nil)
+            controller.view.removeFromSuperview()
+            controller.removeFromParent()
+        }
+        controller.player = player
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        context.coordinator.sceneID = sceneID
+        controller.delegate = context.coordinator
+        if controller.player !== player {
+            controller.player = player
+        }
+    }
+
+    final class Coordinator: NSObject, AVPlayerViewControllerDelegate {
+        var sceneID: String
+
+        init(sceneID: String) {
+            self.sceneID = sceneID
+        }
+
+        func playerViewControllerDidStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            StashPlayback.shared.pictureInPictureActive = true
+            StashDebugLog.shared.log(.debug, "player", "picture in picture start scene \(sceneID)")
+        }
+
+        func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            StashPlayback.shared.pictureInPictureActive = false
+            StashDebugLog.shared.log(.debug, "player", "picture in picture stop scene \(sceneID)")
+            StashPlayback.shared.flushResume?()
+        }
+
+        func playerViewController(
+            _ playerViewController: AVPlayerViewController,
+            restoreUserInterfaceForPictureInPictureStopWithCompletionHandler completionHandler: @escaping (Bool) -> Void
+        ) {
+            StashDebugLog.shared.log(.debug, "player", "picture in picture restore scene \(sceneID)")
+            StashPlayback.shared.restoreToken += 1
+            completionHandler(true)
+        }
+
+        func playerViewController(_ playerViewController: AVPlayerViewController, failedToStartPictureInPictureWithError error: Error) {
+            StashPlayback.shared.pictureInPictureActive = false
+            StashDebugLog.shared.log(.debug, "player", "picture in picture failed scene \(sceneID) \(error.localizedDescription)")
+        }
+    }
+}
+
+@MainActor
+private final class PlaybackActivity: ObservableObject {
+    var sceneID = ""
+    var duration = 0.0
+    private var player: AVPlayer?
+    private var pending = 0.0
+    private var played = 0.0
+    private var countedPlay = false
+    private var lastSent = -1.0
+    private var ticker: Task<Void, Never>?
+
+    func attach(_ player: AVPlayer?) {
+        self.player = player
+    }
+
+    func bindFlush() {
+        StashPlayback.shared.flushResume = { [weak self] in
+            self?.flush(reason: "background")
+        }
+    }
+
+    func startTicking() {
+        ticker?.cancel()
+        ticker = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                await self?.tick()
+            }
+        }
+    }
+
+    private func tick() async {
+        guard let player, player.timeControlStatus == .playing else { return }
+        pending += 1
+        played += 1
+        if !countedPlay, played >= 1 {
+            countedPlay = true
+            do {
+                _ = try await StashClient.shared.sceneAddPlay(id: sceneID)
+                StashDebugLog.shared.log(.debug, "player", "play count incremented scene \(sceneID)")
+            } catch {
+                countedPlay = false
+                StashDebugLog.shared.log(.warn, "player", "play count failed \(error.localizedDescription)")
+            }
+        }
+        if pending >= 10 {
+            await send(reason: "interval")
+        }
+    }
+
+    func flush(reason: String) {
+        Task { await send(reason: reason) }
+    }
+
+    func startOver() async {
+        let seconds = player?.currentTime().seconds ?? 0
+        player?.seek(to: .zero)
+        StashDebugLog.shared.log(.debug, "player", "start over from \(StashFormat.clock(seconds.isFinite ? seconds : 0)) scene \(sceneID)")
+        pending = 0
+        lastSent = 0
+        do {
+            try await StashClient.shared.saveActivity(id: sceneID, resume: 0, playDuration: nil)
+        } catch {
+            StashDebugLog.shared.log(.warn, "player", "start over save failed \(error.localizedDescription)")
+        }
+    }
+
+    private func send(reason: String) async {
+        guard let player else { return }
+        let seconds = player.currentTime().seconds
+        guard seconds.isFinite else { return }
+        let point = StashHTTPFraming.resumeSavePoint(position: seconds, duration: duration)
+        let delta = pending
+        let moved = abs(point - lastSent) >= 1
+        guard delta >= 1 || (played >= 1 && moved) else { return }
+        pending = 0
+        lastSent = point
+        do {
+            try await StashClient.shared.saveActivity(id: sceneID, resume: point, playDuration: delta > 0 ? delta : nil)
+            StashDebugLog.shared.log(.debug, "player", "resume save \(reason) \(StashFormat.clock(point)) scene \(sceneID) play +\(Int(delta))s")
+        } catch {
+            pending += delta
+            StashDebugLog.shared.log(.warn, "player", "resume save failed \(error.localizedDescription)")
+        }
+    }
+}
+
+private struct ResumeBar: View {
+    let scene: StashScene
+
+    var body: some View {
+        let duration = scene.files?.compactMap(\.duration).first ?? 0
+        let decision = StashHTTPFraming.resumeDecision(resume: scene.resumeTime ?? 0, duration: duration)
+        if decision.showsResume, duration > 0 {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(.black.opacity(0.45))
+                    Rectangle()
+                        .fill(.white)
+                        .frame(width: geo.size.width * CGFloat(min(decision.startAt / duration, 1)))
+                }
+            }
+            .frame(height: 3)
+        }
+    }
+}
+
 private struct PlayTarget: Identifiable {
     let url: URL
-    var id: String { url.absoluteString }
+    let fallback: URL?
+    let badge: String
+    var startAt: Double = 0
+    var id: String { badge + url.absoluteString }
 }
 
 private enum SceneEditPick: String, Identifiable {

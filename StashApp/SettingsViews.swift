@@ -6,7 +6,6 @@ struct SettingsView: View {
     @AppStorage(AppAppearance.storageKey) private var appearance = 0
     @State private var server = StashSettings.serverURL ?? ""
     @State private var trust = StashSettings.trustServerCertificate
-    @State private var showDebug = false
     @State private var confirmSignOut = false
 
     var body: some View {
@@ -49,6 +48,25 @@ struct SettingsView: View {
                 Text("Stash keeps one API key per user. Generating a new key makes the old one stop working in every other app and script until they are updated. Switching back stops sending the key from this iPhone and does not delete it on the server. The password is never stored.")
             }
 
+            Section("Playback") {
+                Toggle("Lock with Face ID", isOn: Binding(
+                    get: { StashSettings.faceIDLock },
+                    set: { StashSettings.faceIDLock = $0 }
+                ))
+                Picker("Cellular stream", selection: Binding(
+                    get: { StashSettings.cellularResolution },
+                    set: { StashSettings.cellularResolution = $0 }
+                )) {
+                    Text("Original").tag("ORIGINAL")
+                    Text("1080p").tag("FULL_HD")
+                    Text("720p").tag("STANDARD_HD")
+                    Text("480p").tag("STANDARD")
+                }
+                Text("On a cellular or other expensive network, HLS playback uses this resolution cap. Wi-Fi is unchanged.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
             Section("Appearance") {
                 Picker("Appearance", selection: $appearance) {
                     Text("System").tag(0)
@@ -62,34 +80,23 @@ struct SettingsView: View {
                 Button("Sign out", role: .destructive) { confirmSignOut = true }
             }
 
+            Section("About") {
+                NavigationLink("Acknowledgements") { AcknowledgementsView() }
+                    .accessibilityIdentifier("openAcknowledgements")
+            }
+
             Section {
-                Toggle("Debug logging", isOn: Binding(
-                    get: { StashSettings.debugLogging },
-                    set: { enabled in
-                        StashSettings.debugLogging = enabled
-                        StashDebugLog.shared.log(.info, "settings", enabled ? "debug logging on" : "debug logging off", force: true)
-                    }
-                ))
-                Text("On from the first launch. It records requests, sign-in, playback, and the screens you open. API keys, passwords, and cookies are left out. Turn it off when you do not need that detail.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Button("Debug") { showDebug = true }
+                NavigationLink("Advanced") { AdvancedSettingsView() }
+                    .accessibilityIdentifier("openAdvanced")
+            } header: {
+                Text("Advanced")
+            } footer: {
+                Text("Debug logging, the self-test, and the last error are here. Debug logging is on the first time the app opens. Errors are recorded even when that switch is off.")
             }
         }
         .navigationTitle("Settings")
         .debugScreen("Settings")
         .navigationDestination(for: Nav.self) { StashDestination(nav: $0) }
-        .sheet(isPresented: $showDebug) {
-            NavigationStack {
-                DebugScreen()
-                    .navigationTitle("Debug")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Close") { showDebug = false }
-                        }
-                    }
-            }
-        }
         .confirmationDialog("Sign out on this iPhone?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { Task { await store.signOut() } }
             Button("Cancel", role: .cancel) {}
@@ -106,6 +113,87 @@ struct SettingsView: View {
         }
     }
 
+}
+
+struct AdvancedSettingsView: View {
+    @State private var lastError = StashDebugLog.shared.lastErrorText
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Last error")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Text(lastError)
+                    .font(.footnote)
+                    .textSelection(.enabled)
+                    .accessibilityIdentifier("lastError")
+                Toggle("Debug logging", isOn: Binding(
+                    get: { StashSettings.debugLogging },
+                    set: { enabled in
+                        StashSettings.debugLogging = enabled
+                        StashDebugLog.shared.log(.info, "settings", enabled ? "debug logging on" : "debug logging off", force: true)
+                    }
+                ))
+                .accessibilityIdentifier("debugLogging")
+                Text("On from the first launch. It records requests, sign-in, playback, and the screens you open. API keys, passwords, and cookies are left out. Errors are still recorded when this is off.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Send debug log") { StashDebugMail.presentFromTop() }
+                    .accessibilityIdentifier("sendDebugLog")
+            }
+            .padding(.horizontal)
+            .padding(.top, 8)
+            DebugHub()
+        }
+        .navigationTitle("Advanced")
+        .navigationBarTitleDisplayMode(.inline)
+        .debugScreen("Advanced")
+        .onAppear { lastError = StashDebugLog.shared.lastErrorText }
+        .onReceive(NotificationCenter.default.publisher(for: .stashDebugLogUpdated)) { _ in
+            lastError = StashDebugLog.shared.lastErrorText
+        }
+    }
+}
+
+struct AcknowledgementsView: View {
+    var body: some View {
+        ScrollView {
+            Text(Self.notice)
+                .font(.footnote)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+                .padding()
+        }
+        .navigationTitle("Acknowledgements")
+        .debugScreen("Acknowledgements")
+    }
+
+    private static let notice = """
+    Stash4iOS is an unofficial iOS client for Stash (https://github.com/stashapp/stash). It is not affiliated with or endorsed by the Stash project. Stash is licensed under AGPL-3.0. This app only talks to a Stash server over its API and includes no Stash code.
+
+    Stash4iOS
+    MIT License
+
+    Copyright (c) 2026 Paul Doyle
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+    SwiftDraw 0.20.0
+    Copyright (c) 2019 Simon Whitty
+
+    This software is provided 'as-is', without any express or implied warranty. In no event will the authors be held liable for any damages arising from the use of this software.
+
+    Permission is granted to anyone to use this software for any purpose, including commercial applications, and to alter it and redistribute it freely, subject to the following restrictions:
+
+    1. The origin of this software must not be misrepresented; you must not claim that you wrote the original software. If you use this software in a product, an acknowledgment in the product documentation would be appreciated but is not required.
+    2. Altered source versions must be plainly marked as such, and must not be misrepresented as being the original software.
+    3. This notice may not be removed or altered from any source distribution.
+    """
 }
 
 struct APIKeyEditor: View {

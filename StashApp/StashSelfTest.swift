@@ -1,4 +1,5 @@
 import AVFoundation
+import AVKit
 import Foundation
 import SwiftDraw
 import UIKit
@@ -116,6 +117,73 @@ final class StashSelfTest: ObservableObject {
     }
 
     private func sceneTests(includePlayback: Bool, includeSearch: Bool, includeList: Bool) async -> String? {
+        if includePlayback {
+            await measure("Play choice", "Playback") {
+                let mp4 = StashHTTPFraming.directPlayDecision(format: "mov,mp4,m4a,3gp,3g2,mj2", videoCodec: "h264", audioCodec: "aac")
+                let hevc = StashHTTPFraming.directPlayDecision(format: "mp4", videoCodec: "hevc", audioCodec: "alac")
+                let mkv = StashHTTPFraming.directPlayDecision(format: "matroska,webm", videoCodec: "h264", audioCodec: "aac")
+                let vp9 = StashHTTPFraming.directPlayDecision(format: "mov,mp4,m4a,3gp,3g2,mj2", videoCodec: "vp9", audioCodec: "aac")
+                guard mp4.playDirect, hevc.playDirect, !mkv.playDirect, !vp9.playDirect else {
+                    throw StashAPIError.message("direct play decision was wrong")
+                }
+                let streams = [
+                    StashHTTPFraming.NamedStream(label: "MP4", mimeType: "video/mp4", url: "/scene/1/stream.mp4"),
+                    StashHTTPFraming.NamedStream(label: "HLS 4K (2160p)", mimeType: "application/vnd.apple.mpegurl", url: "/scene/1/stream.m3u8?resolution=FOUR_K"),
+                    StashHTTPFraming.NamedStream(label: "HLS", mimeType: "application/vnd.apple.mpegurl", url: "/scene/1/stream.m3u8?resolution=ORIGINAL"),
+                    StashHTTPFraming.NamedStream(label: "Direct stream", mimeType: "video/mp4", url: "/scene/1/stream")
+                ]
+                guard StashHTTPFraming.directStreamURL(streams) == "/scene/1/stream" else {
+                    throw StashAPIError.message("direct stream label was not selected")
+                }
+                guard StashHTTPFraming.hlsStreamURL(streams) == "/scene/1/stream.m3u8?resolution=ORIGINAL" else {
+                    throw StashAPIError.message("original HLS label was not selected")
+                }
+                return "mp4/h264/aac and hevc/alac direct; mkv and vp9 use HLS"
+            }
+            await measure("Resume choice", "Playback") {
+                let resume = StashHTTPFraming.resumeDecision(resume: 754, duration: 3600)
+                let nearStart = StashHTTPFraming.resumeDecision(resume: 4, duration: 3600)
+                let nearEnd = StashHTTPFraming.resumeDecision(resume: 3500, duration: 3600)
+                let none = StashHTTPFraming.resumeDecision(resume: 0, duration: 3600)
+                guard resume.showsResume, abs(resume.startAt - 754) < 0.1 else {
+                    throw StashAPIError.message("a midpoint resume was not offered")
+                }
+                guard !nearStart.showsResume, nearStart.startAt == 0 else {
+                    throw StashAPIError.message("a resume near the start was offered")
+                }
+                guard nearEnd.watched, !nearEnd.showsResume, nearEnd.startAt == 0 else {
+                    throw StashAPIError.message("a resume near the end was not treated as watched")
+                }
+                guard !none.showsResume, StashHTTPFraming.resumeSavePoint(position: 3500, duration: 3600) == 0 else {
+                    throw StashAPIError.message("a finished scene would still save a resume point")
+                }
+                return "resume 12:34; start over near the end"
+            }
+            await measure("Picture in picture", "Playback") {
+                try StashPlayback.prepareSession()
+                let session = AVAudioSession.sharedInstance()
+                guard session.category == .playback else {
+                    throw StashAPIError.message("audio session category is \(session.category.rawValue)")
+                }
+                if !AVPictureInPictureController.isPictureInPictureSupported() {
+                    #if targetEnvironment(simulator)
+                    throw SelfTestSkip("audio session is playback; this simulator reports picture in picture unsupported")
+                    #else
+                    throw StashAPIError.message("picture in picture is not supported on this device")
+                    #endif
+                }
+                return "audio session playback; picture in picture supported"
+            }
+        }
+        if includeList {
+            await measure("Continue watching", "Scenes") {
+                var query = StashGraphQL.SceneQuery()
+                query.resumeGreaterThan = 0
+                query.sort = "resume_time"
+                let page = try await client.scenes(query)
+                return "\(page.count) scenes with resume"
+            }
+        }
         var firstID: String?
         if includeList || includeSearch || includePlayback {
             let list: (count: Int, items: [StashScene])? = await measureValue("Scene list", "Scenes") {
@@ -455,6 +523,20 @@ final class StashSelfTest: ObservableObject {
             try await client.deleteTag(id: created)
             return "added and removed"
         }
+        await measure("Resume time", "Scenes") {
+            let original = scene.resumeTime
+            try await client.saveActivity(id: sceneID, resume: 42, playDuration: nil)
+            let updated = try await client.scene(id: sceneID).0
+            guard let saved = updated.resumeTime, abs(saved - 42) < 1 else {
+                throw StashAPIError.message("resume_time was not saved")
+            }
+            try await client.saveActivity(id: sceneID, resume: original ?? 0, playDuration: nil)
+            let restored = try await client.scene(id: sceneID).0.resumeTime ?? 0
+            guard abs(restored - (original ?? 0)) < 1 else {
+                throw StashAPIError.message("resume_time was not restored")
+            }
+            return "saved 42s and restored"
+        }
         await measure("Temporary marker", "Scenes") {
             let tagsPage = try await client.tags(text: "", page: 1, sort: "name", direction: "ASC")
             guard let tag = tagsPage.items.first else { throw StashAPIError.message("No tag is available for a marker.") }
@@ -527,6 +609,8 @@ final class StashSelfTest: ObservableObject {
         do {
             let detail = try await work()
             record(name, area, .pass, milliseconds(since: started), detail)
+        } catch let skip as SelfTestSkip {
+            record(name, area, .skip, milliseconds(since: started), skip.message)
         } catch {
             record(name, area, .fail, milliseconds(since: started), error.localizedDescription)
         }
@@ -552,4 +636,9 @@ final class StashSelfTest: ObservableObject {
     private func milliseconds(since date: Date) -> Int {
         Int(Date().timeIntervalSince(date) * 1000)
     }
+}
+
+private struct SelfTestSkip: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
 }

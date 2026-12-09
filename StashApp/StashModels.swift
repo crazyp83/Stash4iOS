@@ -29,6 +29,7 @@ struct SceneFile: Decodable, Identifiable, Hashable {
     var height: Int?
     var videoCodec: String?
     var audioCodec: String?
+    var format: String?
 
     var resolution: String? {
         guard let width, let height, width > 0, height > 0 else { return nil }

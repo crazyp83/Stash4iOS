@@ -77,7 +77,14 @@ final class StashDebugLog {
     private let lock = NSLock()
     private let disk = DispatchQueue(label: "stash.debug.disk")
     private var entries: [Entry] = []
-    private var lastError: String?
+    private struct RecordedError {
+        let date: Date
+        let version: String
+        let message: String
+    }
+
+    private var lastError: RecordedError?
+    private static let launchedVersionKey = "lastLaunchedMarketingVersion"
     private var updateScheduled = false
     private var started = false
     private var previousCrashText: String?
@@ -110,6 +117,7 @@ final class StashDebugLog {
         lock.unlock()
         openCrashFile()
         loadTail()
+        noteNewVersion()
         let crash = consumeCrashFile()
         log(.info, "launch", launchLine(), force: true)
         if let crash, !crash.isEmpty {
@@ -135,11 +143,8 @@ final class StashDebugLog {
     }
 
     func log(_ level: Level, _ category: String, _ message: String, force: Bool = false) {
-        // Subscription payloads and other trace lines stay off. Debug logging itself stays on.
-        if level == .trace && !force {
-            return
-        }
-        if !force && !StashSettings.debugLogging && level.rank < Level.warn.rank {
+        // Errors are always recorded. The debug-logging switch does not drop them.
+        guard StashHTTPFraming.recordsLog(levelRank: level.rank, debugEnabled: StashSettings.debugLogging, force: force) else {
             return
         }
         let clean = String(StashHTTPFraming.redact(message).prefix(2000))
@@ -150,7 +155,7 @@ final class StashDebugLog {
             entries.removeFirst(entries.count - Self.memoryLimit)
         }
         if level == .error {
-            lastError = clean
+            lastError = RecordedError(date: entry.date, version: Self.marketingVersion, message: clean)
         }
         lock.unlock()
         let line = formatted(entry)
@@ -165,13 +170,17 @@ final class StashDebugLog {
         lock.lock()
         selfTestReport = clean
         lock.unlock()
+        let url = directory.appendingPathComponent("self-test-report.txt")
+        try? clean.write(to: url, atomically: true, encoding: .utf8)
         log(.info, "self-test", "report updated", force: true)
     }
 
     var lastErrorText: String {
         lock.lock()
-        defer { lock.unlock() }
-        return lastError ?? "none"
+        let recorded = lastError
+        lock.unlock()
+        guard let recorded, recorded.version == Self.marketingVersion else { return "none" }
+        return "\(Self.stamp.string(from: recorded.date)) \(recorded.version) \(recorded.message)"
     }
 
     var previousCrash: String? {
@@ -289,10 +298,50 @@ final class StashDebugLog {
         let parsed = lines.compactMap(parseLine)
         lock.lock()
         entries = parsed
-        if let last = parsed.last(where: { $0.level == .error }) {
-            lastError = last.summary
-        }
         lock.unlock()
+    }
+
+    /// Writes a separator the first time this marketing version launches. Older lines stay in the log.
+    private func noteNewVersion() {
+        let version = Self.marketingVersion
+        let previous = UserDefaults.standard.string(forKey: Self.launchedVersionKey)
+        if previous == version {
+            adoptLastErrorForCurrentVersion()
+            return
+        }
+        lock.lock()
+        lastError = nil
+        lock.unlock()
+        UserDefaults.standard.set(version, forKey: Self.launchedVersionKey)
+        let previousText = (previous?.isEmpty == false) ? previous! : "none"
+        log(.info, "version", "========== version \(version) ==========", force: true)
+        log(.info, "version", "first launch of \(version); previous version was \(previousText). Lines above this marker are older.", force: true)
+    }
+
+    private func adoptLastErrorForCurrentVersion() {
+        let version = Self.marketingVersion
+        let marker = "========== version \(version) =========="
+        let parsed = snapshot()
+        guard let markerIndex = parsed.lastIndex(where: { $0.summary.contains(marker) }) else {
+            lock.lock()
+            lastError = nil
+            lock.unlock()
+            return
+        }
+        let recent = parsed[markerIndex...]
+        guard let error = recent.last(where: { $0.level == .error }) else {
+            lock.lock()
+            lastError = nil
+            lock.unlock()
+            return
+        }
+        lock.lock()
+        lastError = RecordedError(date: error.date, version: version, message: error.summary)
+        lock.unlock()
+    }
+
+    private static var marketingVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     }
 
     private func parseLine(_ line: String) -> Entry? {

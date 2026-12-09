@@ -255,6 +255,104 @@ public enum StashHTTPFraming {
         return URL(string: trimmed, relativeTo: base)?.absoluteURL
     }
 
+    public struct ResumeDecision: Equatable {
+        public let startAt: Double
+        public let showsResume: Bool
+        public let watched: Bool
+        public let reason: String
+    }
+
+    /// A stored resume is offered when it is away from the start and the end.
+    /// The end is the last 5% or the last 30 seconds. The start is under 10 seconds.
+    /// Stash v0.32.0's web player saves `resume_time` as 0 once playback passes 98%.
+    public static func resumeDecision(resume: Double, duration: Double) -> ResumeDecision {
+        guard resume.isFinite, resume > 0 else {
+            return ResumeDecision(startAt: 0, showsResume: false, watched: false, reason: "play from the start; no resume")
+        }
+        if duration.isFinite, duration > 0 {
+            let nearEnd = resume >= duration * 0.95 || resume >= duration - 30
+            if nearEnd {
+                return ResumeDecision(startAt: 0, showsResume: false, watched: true, reason: "start over; resume \(Int(resume))s is near the end of \(Int(duration))s")
+            }
+        }
+        if resume < 10 {
+            return ResumeDecision(startAt: 0, showsResume: false, watched: false, reason: "play from the start; resume \(Int(resume))s is near the start")
+        }
+        return ResumeDecision(startAt: resume, showsResume: true, watched: false, reason: "resume from \(Int(resume))s")
+    }
+
+    /// Position stored by `sceneSaveActivity`. Near the end, Stash's player stores 0.
+    public static func resumeSavePoint(position: Double, duration: Double) -> Double {
+        guard position.isFinite, position > 0 else { return 0 }
+        return resumeDecision(resume: position, duration: duration).watched ? 0 : position
+    }
+
+    /// Error (rank 4) is always kept. Trace (rank 0) is kept only when forced.
+    /// With debug logging off, debug and info are dropped and warnings stay.
+    public static func recordsLog(levelRank: Int, debugEnabled: Bool, force: Bool) -> Bool {
+        if levelRank >= 4 || force { return true }
+        if levelRank <= 0 { return false }
+        if !debugEnabled && levelRank < 3 { return false }
+        return true
+    }
+
+    public struct DirectPlayDecision: Equatable {
+        public let playDirect: Bool
+        public let reason: String
+    }
+
+    /// iOS AVPlayer can play an mp4, m4v, or mov file with h264 or hevc video and aac, mp3, or alac audio.
+    /// Stash stores the ffprobe format `mov,mp4,m4a,3gp,3g2,mj2` for those containers. Empty audio is allowed.
+    public static func directPlayDecision(format: String, videoCodec: String, audioCodec: String) -> DirectPlayDecision {
+        let container = format.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let video = videoCodec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let audio = audioCodec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let containerOK = container.contains("mp4") || container.contains("m4v") || container.contains("mov")
+        let videoOK = video == "h264" || video == "hevc" || video == "h265"
+        let audioOK = audio.isEmpty || audio == "aac" || audio == "mp3" || audio == "alac"
+        if containerOK && videoOK && audioOK {
+            let audioName = audio.isEmpty ? "none" : audio
+            return DirectPlayDecision(playDirect: true, reason: "direct container \(container) video \(video) audio \(audioName)")
+        }
+        if !containerOK {
+            return DirectPlayDecision(playDirect: false, reason: "hls container \(container.isEmpty ? "unknown" : container)")
+        }
+        if !videoOK {
+            return DirectPlayDecision(playDirect: false, reason: "hls video \(video.isEmpty ? "unknown" : video)")
+        }
+        return DirectPlayDecision(playDirect: false, reason: "hls audio \(audio)")
+    }
+
+    public struct NamedStream: Equatable {
+        public let label: String
+        public let mimeType: String
+        public let url: String
+
+        public init(label: String, mimeType: String, url: String) {
+            self.label = label
+            self.mimeType = mimeType
+            self.url = url
+        }
+    }
+
+    /// Stash v0.32.0 labels the original file endpoint "Direct stream". Its URL is `/scene/{id}/stream`.
+    public static func directStreamURL(_ streams: [NamedStream]) -> String? {
+        streams.first { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("Direct stream") == .orderedSame }?.url
+    }
+
+    /// Stash v0.32.0 labels HLS endpoints "HLS" or "HLS 4K (2160p)" and serves them at `/scene/{id}/stream.m3u8`.
+    /// The unsuffixed "HLS" label is the original-resolution transcode.
+    public static func hlsStreamURL(_ streams: [NamedStream]) -> String? {
+        if let exact = streams.first(where: { $0.label.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare("HLS") == .orderedSame }) {
+            return exact.url
+        }
+        return streams.first { stream in
+            let label = stream.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let mime = stream.mimeType.lowercased()
+            return label.hasPrefix("hls") || mime.contains("mpegurl") || stream.url.contains(".m3u8")
+        }?.url
+    }
+
     /// Newest log text, kept at or under `limit` bytes. Older lines are replaced with a note.
     public static func capNewestLog(_ text: String, limit: Int = 5 * 1024 * 1024) -> (text: String, truncated: Bool) {
         let note = "[truncated] older log lines were omitted to keep this file under 5 MB uncompressed. Showing the newest data.\n"

@@ -63,6 +63,9 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     private var reconnectItem: DispatchWorkItem?
     private var streamCounts: [String: Int] = [:]
     private var streamWindow = Date()
+    private let networkLock = NSLock()
+    private var networkOffline = false
+    private var offlineNoted = false
     private var logCounter = 0
 
     private override init() {
@@ -204,6 +207,19 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         return (scene, streams)
     }
 
+    func deleteScene(id: String) async throws {
+        let input: [String: Any] = ["id": id, "delete_file": false, "delete_generated": false]
+        _ = try await graphql(query: Self.destroyScene, variables: ["input": input])
+    }
+
+    func identifyScene(id: String, scraperID: String) async throws {
+        guard var input = StashGraphQL.identifyInput(scraperID: scraperID, stashBoxEndpoint: nil) else {
+            throw StashAPIError.message("Choose a scraper first.")
+        }
+        input["sceneIDs"] = [id]
+        _ = try await graphql(query: Self.identifyMutation, variables: ["input": input])
+    }
+
     func updateScene(id: String, fields: [String: Any]) async throws {
         var input = fields
         input["id"] = id
@@ -216,7 +232,15 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     func sceneDeletePlay(id: String) async throws -> Int { try await historyCount(Self.deletePlay, id: id, root: "sceneDeletePlay") }
 
     func saveResume(id: String, seconds: Double) async throws {
-        _ = try await graphql(query: Self.saveActivity, variables: ["id": id, "resume": seconds])
+        try await saveActivity(id: id, resume: seconds, playDuration: nil)
+    }
+
+    /// Stash v0.32.0 `sceneSaveActivity` sets `resume_time` and adds `playDuration` to `play_duration`.
+    func saveActivity(id: String, resume: Double?, playDuration: Double?) async throws {
+        var variables: [String: Any] = ["id": id]
+        if let resume { variables["resume"] = resume }
+        if let playDuration, playDuration > 0 { variables["playDuration"] = playDuration }
+        _ = try await graphql(query: Self.saveActivity, variables: variables)
     }
 
     func createMarker(sceneID: String, title: String, seconds: Double, tagID: String) async throws {
@@ -527,6 +551,37 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         return StashGraphQL.resolveMedia(raw, server: server)
     }
 
+    func setNetworkOffline(_ offline: Bool) {
+        networkLock.lock()
+        let was = networkOffline
+        networkOffline = offline
+        if !offline { offlineNoted = false }
+        networkLock.unlock()
+        guard was != offline else { return }
+        if offline {
+            reconnectItem?.cancel()
+            reconnectItem = nil
+            StashDebugLog.shared.log(.info, "network", "offline; websocket reconnect and job polling paused")
+            return
+        }
+        reconnectItem?.cancel()
+        reconnectItem = nil
+        socketLock.lock()
+        reconnectAttempt = 0
+        let accepting = socketAccepting
+        let stopped = socketStopped
+        socketLock.unlock()
+        StashDebugLog.shared.log(.info, "network", "online; reconnecting now")
+        guard accepting, !stopped else { return }
+        openSocket(includeKey: !socketSessionFallback)
+    }
+
+    func isNetworkOffline() -> Bool {
+        networkLock.lock()
+        defer { networkLock.unlock() }
+        return networkOffline
+    }
+
     func connectSocket() {
         openFresh(reason: "connect", includeKey: true)
     }
@@ -734,7 +789,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     private func applyAuth(_ request: inout URLRequest, includeKey: Bool) {
-        request.setValue("Stash4iOS/2.0.3", forHTTPHeaderField: "User-Agent")
+        request.setValue("Stash4iOS/2.0.4", forHTTPHeaderField: "User-Agent")
         if includeKey, StashSettings.usesAPIKey, let key = StashSettings.apiKey, !key.isEmpty {
             request.setValue(key, forHTTPHeaderField: "ApiKey")
         }
@@ -954,6 +1009,17 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
             task?.cancel(with: .goingAway, reason: nil)
             return
         }
+        if isNetworkOffline() {
+            networkLock.lock()
+            let noted = offlineNoted
+            if !noted { offlineNoted = true }
+            networkLock.unlock()
+            if !noted {
+                StashDebugLog.shared.log(.info, "network", "offline; websocket error ignored")
+            }
+            task?.cancel(with: .goingAway, reason: nil)
+            return
+        }
         if StashSettings.usesAPIKey, StashSettings.hasSessionCookie, !socketSessionFallback {
             socketSessionFallback = true
             StashDebugLog.shared.log(.debug, "auth", "websocket failed while the API key was in use; retrying with the session cookie")
@@ -977,6 +1043,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         let attempt = reconnectAttempt
         socketLock.unlock()
         guard accepting, !stopped else { return }
+        if isNetworkOffline() { return }
         let delay = StashHTTPFraming.reconnectDelay(attempt: attempt)
         StashDebugLog.shared.log(.info, "websocket", "reconnect in \(Int(delay))s attempt \(attempt) after \(reason)")
         reconnectItem?.cancel()
@@ -986,7 +1053,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
             let ok = self.socketAccepting && !self.socketStopped
             let includeKey = !self.socketSessionFallback
             self.socketLock.unlock()
-            guard ok else { return }
+            guard ok, !self.isNetworkOffline() else { return }
             StashDebugLog.shared.log(.info, "websocket", "reconnecting attempt \(attempt)")
             self.openSocket(includeKey: includeKey)
         }
@@ -1170,7 +1237,7 @@ extension StashClient {
       findScenes(filter: $filter, scene_filter: $scene_filter) {
         count
         scenes {
-          id title date rating100 organized o_counter
+          id title date rating100 organized o_counter resume_time
           studio { id name }
           performers { id name }
           tags { id name }
@@ -1190,7 +1257,7 @@ extension StashClient {
         performers { id name }
         tags { id name }
         groups { scene_index group { id name } }
-        files { id path basename duration width height video_codec audio_codec }
+        files { id path basename duration width height format video_codec audio_codec }
         paths { screenshot preview stream sprite vtt }
         scene_markers { id title seconds end_seconds primary_tag { id name } tags { id name } screenshot preview stream }
       }
@@ -1199,11 +1266,12 @@ extension StashClient {
     """
 
     fileprivate static let updateScene = "mutation UpdateScene($input: SceneUpdateInput!) { sceneUpdate(input: $input) { id } }"
+    fileprivate static let destroyScene = "mutation DestroyScene($input: SceneDestroyInput!) { sceneDestroy(input: $input) }"
     fileprivate static let addO = "mutation AddO($id: ID!) { sceneAddO(id: $id) { count } }"
     fileprivate static let deleteO = "mutation DeleteO($id: ID!) { sceneDeleteO(id: $id) { count } }"
     fileprivate static let addPlay = "mutation AddPlay($id: ID!) { sceneAddPlay(id: $id) { count } }"
     fileprivate static let deletePlay = "mutation DeletePlay($id: ID!) { sceneDeletePlay(id: $id) { count } }"
-    fileprivate static let saveActivity = "mutation SaveActivity($id: ID!, $resume: Float) { sceneSaveActivity(id: $id, resume_time: $resume) }"
+    fileprivate static let saveActivity = "mutation SaveActivity($id: ID!, $resume: Float, $playDuration: Float) { sceneSaveActivity(id: $id, resume_time: $resume, playDuration: $playDuration) }"
     fileprivate static let createMarker = "mutation CreateMarker($input: SceneMarkerCreateInput!) { sceneMarkerCreate(input: $input) { id } }"
     fileprivate static let deleteMarker = "mutation DeleteMarker($id: ID!) { sceneMarkerDestroy(id: $id) }"
 

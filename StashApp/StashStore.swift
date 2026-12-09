@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 @MainActor
 final class StashStore: ObservableObject {
@@ -35,11 +36,15 @@ final class StashStore: ObservableObject {
     @Published var jobs: [StashJob] = []
     @Published var logs: [StashLogLine] = []
     @Published var socketNote = "Not connected"
+    @Published var offline = false
 
     private let client = StashClient.shared
+    private let pathMonitor = NWPathMonitor()
     private var pollTask: Task<Void, Never>?
     private var polling = false
     private var wasInBackground = false
+    /// Set while a UI test forces the offline banner. Real path updates wait.
+    private var offlineOverride: Bool?
 
     init() {
         client.onJob = { [weak self] type, job in
@@ -50,6 +55,30 @@ final class StashStore: ObservableObject {
         }
         client.onSocket = { [weak self] note in
             Task { @MainActor in self?.socketChanged(note) }
+        }
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            let offline = path.status != .satisfied
+            let expensive = path.isExpensive
+            Task { @MainActor in
+                guard let self, self.offlineOverride == nil else { return }
+                self.applyPath(offline: offline, expensive: expensive)
+            }
+        }
+        pathMonitor.start(queue: DispatchQueue(label: "stash.network"))
+    }
+
+    func setOfflineForTest(_ offline: Bool) {
+        offlineOverride = offline ? true : nil
+        applyPath(offline: offline, expensive: StashNetwork.shared.expensive)
+    }
+
+    private func applyPath(offline: Bool, expensive: Bool) {
+        let was = self.offline
+        self.offline = offline
+        StashNetwork.shared.expensive = expensive
+        client.setNetworkOffline(offline)
+        if !offline, was, phase == .ready, socketNote != "live" {
+            startPolling()
         }
     }
 
@@ -324,6 +353,7 @@ final class StashStore: ObservableObject {
         wasInBackground = true
         stopPolling()
         client.suspendSocket()
+        StashPlayback.shared.flushResume?()
     }
 
     func appEnteredForeground() {
@@ -502,6 +532,7 @@ final class StashStore: ObservableObject {
     }
 
     private func startPolling() {
+        guard !offline else { return }
         guard !polling else { return }
         polling = true
         pollTask?.cancel()
@@ -520,4 +551,10 @@ final class StashStore: ObservableObject {
             && lhs.host?.caseInsensitiveCompare(rhs.host ?? "") == .orderedSame
             && leftPort == rightPort
     }
+}
+
+final class StashNetwork {
+    static let shared = StashNetwork()
+    var expensive = false
+    private init() {}
 }

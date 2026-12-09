@@ -86,6 +86,9 @@ public enum StashGraphQL {
         public var durationMin: Int?
         public var durationMax: Int?
         public var oCounterGreaterThan: Int?
+        public var resumeGreaterThan: Int?
+        public var playCountAtLeast: Int?
+        public var unwatched = false
         public var savedObjectFilter: [String: Any]?
 
         public init() {}
@@ -149,6 +152,15 @@ public enum StashGraphQL {
             }
             if let oCounterGreaterThan {
                 filter["o_counter"] = ["value": oCounterGreaterThan, "modifier": "GREATER_THAN"]
+            }
+            if let resumeGreaterThan {
+                filter["resume_time"] = ["value": resumeGreaterThan, "modifier": "GREATER_THAN"]
+            }
+            if let playCountAtLeast {
+                filter["play_count"] = ["value": playCountAtLeast - 1, "modifier": "GREATER_THAN"]
+            }
+            if unwatched {
+                filter["play_count"] = ["value": 0, "modifier": "EQUALS"]
             }
             return filter.isEmpty ? nil : filter
         }

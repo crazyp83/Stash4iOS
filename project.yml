@@ -20,11 +20,12 @@ targets:
         # The only Team ID setting. Leave this empty for the unsigned eSign IPA.
         # When a paid Apple Developer account is ready, set it to the 10-character Team ID.
         DEVELOPMENT_TEAM: ""
-        MARKETING_VERSION: "2.0.3"
+        MARKETING_VERSION: "2.0.4"
         OTHER_LDFLAGS: ["$(inherited)", "-lz"]
         CURRENT_PROJECT_VERSION: "200"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         SWIFT_VERSION: "5.0"
+        ENABLE_TESTABILITY: YES
     dependencies:
       - package: SwiftDraw
         product: SwiftDraw
@@ -32,8 +33,42 @@ targets:
       - sdk: MessageUI.framework
     entitlements:
       path: StashApp/StashApp.entitlements
+  StashLogicTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - LogicTests
+    dependencies:
+      - target: StashApp
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.crazyp83.stash4ios.logictests
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Manual
+        BUNDLE_LOADER: $(TEST_HOST)
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/StashApp.app/StashApp
+  StashUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - UITests
+    dependencies:
+      - target: StashApp
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: com.crazyp83.stash4ios.uitests
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_STYLE: Manual
 schemes:
   StashApp:
     build:
       targets:
         StashApp: all
+        StashLogicTests: [test]
+        StashUITests: [test]
+    test:
+      targets:
+        - StashLogicTests
+        - StashUITests
