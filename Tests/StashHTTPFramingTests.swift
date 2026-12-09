@@ -55,6 +55,44 @@ final class StashHTTPFramingTests: XCTestCase {
         XCTAssertTrue(query.contains("apikey=[redacted]"))
     }
 
+    func testRedactsPasswordsTokensAndVariableJSON() {
+        let line = StashHTTPFraming.redact("password=hunter2 token: abc session=xyz")
+        XCTAssertFalse(line.contains("hunter2"))
+        XCTAssertFalse(line.contains("abc"))
+        XCTAssertFalse(line.contains("xyz"))
+        let json = StashHTTPFraming.redactJSON([
+            "title": "keep",
+            "password": "hunter2",
+            "nested": ["apiKey": "super-secret"]
+        ])
+        XCTAssertTrue(json.contains("keep"))
+        XCTAssertFalse(json.contains("hunter2"))
+        XCTAssertFalse(json.contains("super-secret"))
+        XCTAssertTrue(json.contains("[redacted]"))
+    }
+
+    func testDecodingPathNamesTheMissingField() {
+        struct Box: Decodable { let name: String }
+        do {
+            _ = try JSONDecoder().decode(Box.self, from: Data("{}".utf8))
+            XCTFail("expected a decode failure")
+        } catch {
+            let path = StashHTTPFraming.decodingPath(error)
+            XCTAssertTrue(path.contains("name"))
+        }
+    }
+
+    func testDefaultImageAndSVGDetection() {
+        let placeholder = URL(string: "https://stash.example.com/performer/1/image?t=1&default=true")!
+        let photo = URL(string: "https://stash.example.com/performer/2/image?t=1")!
+        XCTAssertTrue(StashHTTPFraming.isDefaultImageURL(placeholder))
+        XCTAssertFalse(StashHTTPFraming.isDefaultImageURL(photo))
+        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".utf8)
+        XCTAssertTrue(StashHTTPFraming.isSVGPayload(contentType: "image/svg+xml", body: svg))
+        XCTAssertTrue(StashHTTPFraming.isSVGPayload(contentType: "text/xml; charset=utf-8", body: svg))
+        XCTAssertFalse(StashHTTPFraming.isSVGPayload(contentType: "image/jpeg", body: svg))
+    }
+
     func testReferencedAssetsSkipIconAndKeepModuleScript() {
         let html = """
         <link rel="shortcut icon" href="data:,">
