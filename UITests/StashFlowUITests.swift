@@ -108,9 +108,18 @@ final class StashFlowUITests: XCTestCase {
         }
         capture("self-test", app)
 
-        app.swipeDown()
-        app.swipeDown()
-        tap(id: "simulateOffline", in: app)
+        let offline = app.descendants(matching: .any)["simulateOffline"]
+        for _ in 0..<8 {
+            if offline.exists && offline.isHittable { break }
+            app.swipeDown()
+        }
+        if offline.waitForExistence(timeout: 5) {
+            offline.tap()
+        } else {
+            let labeled = app.buttons["Simulate offline"]
+            XCTAssertTrue(labeled.waitForExistence(timeout: 5), "missing simulateOffline")
+            labeled.tap()
+        }
         XCTAssertTrue(app.staticTexts["offlineBanner"].waitForExistence(timeout: 5))
         capture("offline", app)
         tap(id: "simulateOnline", in: app)
