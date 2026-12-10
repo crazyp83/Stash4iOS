@@ -3,22 +3,190 @@ import Combine
 import SwiftUI
 
 struct HomeView: View {
+    @State private var openedSceneID: String?
+    @State private var showAllRecent = false
+
     var body: some View {
-        List {
-            NavigationLink("Continue watching") {
-                SceneBrowser(title: "Continue watching", preset: .continueWatching)
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                homeLink("Continue watching", id: "homeContinue") {
+                    SceneBrowser(title: "Continue watching", preset: .continueWatching)
+                }
+                homeLink("Random", id: "homeRandom") {
+                    SceneBrowser(title: "Random", preset: .random)
+                }
+                homeLink("All scenes", id: "allScenes") {
+                    SceneBrowser()
+                }
             }
-            NavigationLink("Recently added") {
-                SceneBrowser(title: "Recently added", preset: .recent)
-            }
-            NavigationLink("Random") {
-                SceneBrowser(title: "Random", preset: .random)
-            }
-            NavigationLink("All scenes") { SceneBrowser() }
-                .accessibilityIdentifier("allScenes")
+            RecentlyAddedBoard(openScene: { openedSceneID = $0 }, showAll: { showAllRecent = true })
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .navigationTitle("Home")
         .debugScreen("Home")
+        .navigationDestination(item: $openedSceneID) { sceneID in
+            SceneDetailView(id: sceneID)
+        }
+        .navigationDestination(isPresented: $showAllRecent) {
+            SceneBrowser(title: "Recently added", preset: .recent)
+        }
+    }
+
+    private func homeLink<Destination: View>(_ title: String, id: String, @ViewBuilder destination: @escaping () -> Destination) -> some View {
+        VStack(spacing: 0) {
+            NavigationLink(title, destination: destination)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .accessibilityIdentifier(id)
+            Divider()
+        }
+    }
+}
+
+private struct RecentLayout {
+    var columns: Int
+    var thumb: CGSize
+
+    var items: [GridItem] {
+        Array(repeating: GridItem(.fixed(thumb.width), spacing: 8), count: max(columns, 1))
+    }
+
+    static func fit(width: CGFloat, height: CGFloat) -> RecentLayout {
+        let colGap: CGFloat = 8
+        let rowGap: CGFloat = 8
+        let chrome = rowGap + 32
+        var chosen = 2
+        var size = CGSize(width: 120, height: 67.5)
+        var matched = false
+        for cols in 2...8 {
+            let cellW = (width - colGap * CGFloat(cols - 1)) / CGFloat(cols)
+            if cellW < 88 { break }
+            let cellH = cellW * 9 / 16
+            if cellH * 2 + chrome <= height {
+                chosen = cols
+                size = CGSize(width: cellW, height: cellH)
+                matched = true
+            }
+        }
+        if !matched {
+            let cellW = max(44, (width - colGap) / 2)
+            let maxH = max(36, (height - chrome) / 2)
+            let widthFit = min(cellW, maxH * 16 / 9)
+            size = CGSize(width: widthFit, height: widthFit * 9 / 16)
+            chosen = 2
+        }
+        return RecentLayout(columns: chosen, thumb: size)
+    }
+}
+
+private struct RecentPlaceholderGrid: View {
+    var layout: RecentLayout
+
+    var body: some View {
+        LazyVGrid(columns: layout.items, alignment: .leading, spacing: 8) {
+            ForEach(0..<(layout.columns * 2), id: \.self) { _ in
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(Color.secondary.opacity(0.18))
+                    .frame(width: layout.thumb.width, height: layout.thumb.height)
+            }
+        }
+        .padding(.horizontal, 16)
+        .accessibilityIdentifier("recentPlaceholders")
+    }
+}
+
+private struct RecentSceneGrid: View {
+    var scenes: [StashScene]
+    var layout: RecentLayout
+    var openScene: (String) -> Void
+
+    var body: some View {
+        LazyVGrid(columns: layout.items, alignment: .leading, spacing: 8) {
+            ForEach(scenes) { scene in
+                Button {
+                    openScene(scene.id)
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        RemoteImage(url: StashClient.shared.mediaURL(scene.paths?.screenshot))
+                            .frame(width: layout.thumb.width, height: layout.thumb.height)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                        Text(scene.displayTitle)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .frame(width: layout.thumb.width, alignment: .leading)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("recentScene-\(scene.displayTitle)")
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+}
+
+private struct RecentlyAddedBoard: View {
+    var openScene: (String) -> Void
+    var showAll: () -> Void
+    @State private var scenes: [StashScene] = []
+    @State private var loading = true
+    @State private var error: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Recently added")
+                    .font(.headline)
+                Spacer()
+                Button("See all", action: showAll)
+                    .accessibilityIdentifier("seeAllRecent")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            GeometryReader { geo in
+                recentContent(width: max(0, geo.size.width - 32), height: geo.size.height)
+            }
+        }
+        .task { await load() }
+    }
+
+    @ViewBuilder
+    private func recentContent(width: CGFloat, height: CGFloat) -> some View {
+        let layout = RecentLayout.fit(width: width, height: height)
+        if loading && scenes.isEmpty {
+            RecentPlaceholderGrid(layout: layout)
+        } else if let error, scenes.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(error).foregroundStyle(.red)
+                Button("Try again") { Task { await load() } }
+            }
+            .padding(.horizontal, 16)
+        } else if scenes.isEmpty {
+            Text("No scenes have been added yet.")
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+        } else {
+            RecentSceneGrid(
+                scenes: Array(scenes.prefix(layout.columns * 2)),
+                layout: layout,
+                openScene: openScene
+            )
+        }
+    }
+
+    private func load() async {
+        loading = true
+        defer { loading = false }
+        do {
+            var query = StashGraphQL.SceneQuery()
+            query.sort = "created_at"
+            query.direction = "DESC"
+            query.perPage = 16
+            query.page = 1
+            scenes = try await StashClient.shared.scenes(query).items
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 

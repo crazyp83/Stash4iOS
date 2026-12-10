@@ -92,7 +92,7 @@ struct SettingsView: View {
             } header: {
                 Text("Advanced")
             } footer: {
-                Text("Debug logging, the self-test, and the last error are here. Debug logging is on the first time the app opens. Errors are recorded even when that switch is off.")
+                Text("Debug logging, the self-test, and the last error are here. Debug logging is off on a new install. Errors are recorded even when that switch is off.")
             }
         }
         .navigationTitle("Settings")
@@ -141,7 +141,7 @@ struct AdvancedSettingsView: View {
                     }
                 ))
                 .accessibilityIdentifier("debugLogging")
-                Text("On from the first launch. It records requests, sign-in, playback, and the screens you open. API keys, passwords, and cookies are left out. Errors are still recorded when this is off.")
+                Text("Off on a new install. It records requests, sign-in, playback, and the screens you open. API keys, passwords, and cookies are left out. Errors are still recorded when this is off. A choice you already saved stays as you left it.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button("Send debug log") { StashDebugMail.presentFromTop() }

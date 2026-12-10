@@ -34,6 +34,8 @@ final class StashFlowUITests: XCTestCase {
         useKey.tap()
 
         XCTAssertTrue(app.staticTexts["All scenes"].waitForExistence(timeout: 40))
+        XCTAssertTrue(app.staticTexts["Recently added"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.descendants(matching: .any)["seeAllRecent"].waitForExistence(timeout: 10))
         tap(id: "allScenes", in: app)
         openScene("uitest-h264", in: app)
         XCTAssertTrue(app.buttons["resumeButton"].waitForExistence(timeout: 20))

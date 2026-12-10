@@ -78,10 +78,10 @@ enum StashSettings {
         set { UserDefaults.standard.set(newValue, forKey: trustServerCertificateKey) }
     }
 
-    /// Missing means on, so the first launch after install records everything.
+    /// Missing means off. A saved true or false is kept for people who already chose.
     static var debugLogging: Bool {
         get {
-            if UserDefaults.standard.object(forKey: debugLoggingKey) == nil { return true }
+            if UserDefaults.standard.object(forKey: debugLoggingKey) == nil { return false }
             return UserDefaults.standard.bool(forKey: debugLoggingKey)
         }
         set { UserDefaults.standard.set(newValue, forKey: debugLoggingKey) }
