@@ -7,3 +7,5 @@ DerivedData/
 xcuserdata/
 StashApp.xcodeproj/
 .build/
+__pycache__/
+artifacts/
