@@ -55,6 +55,113 @@ final class StashHTTPFramingTests: XCTestCase {
         XCTAssertTrue(query.contains("apikey=[redacted]"))
     }
 
+    func testRedactsPasswordsTokensAndVariableJSON() {
+        let line = StashHTTPFraming.redact("password=hunter2 token: abc session=xyz")
+        XCTAssertFalse(line.contains("hunter2"))
+        XCTAssertFalse(line.contains("abc"))
+        XCTAssertFalse(line.contains("xyz"))
+        let json = StashHTTPFraming.redactJSON([
+            "title": "keep",
+            "password": "hunter2",
+            "nested": ["apiKey": "super-secret"]
+        ])
+        XCTAssertTrue(json.contains("keep"))
+        XCTAssertFalse(json.contains("hunter2"))
+        XCTAssertFalse(json.contains("super-secret"))
+        XCTAssertTrue(json.contains("[redacted]"))
+    }
+
+    func testDecodingPathNamesTheMissingField() {
+        struct Box: Decodable { let name: String }
+        do {
+            _ = try JSONDecoder().decode(Box.self, from: Data("{}".utf8))
+            XCTFail("expected a decode failure")
+        } catch {
+            let path = StashHTTPFraming.decodingPath(error)
+            XCTAssertTrue(path.contains("name"))
+        }
+    }
+
+    func testDefaultImageAndSVGDetection() {
+        let placeholder = URL(string: "https://stash.example.com/performer/1/image?t=1&default=true")!
+        let photo = URL(string: "https://stash.example.com/performer/2/image?t=1")!
+        XCTAssertTrue(StashHTTPFraming.isDefaultImageURL(placeholder))
+        XCTAssertFalse(StashHTTPFraming.isDefaultImageURL(photo))
+        let svg = Data("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>".utf8)
+        XCTAssertTrue(StashHTTPFraming.isSVGPayload(contentType: "image/svg+xml", body: svg))
+        XCTAssertTrue(StashHTTPFraming.isSVGPayload(contentType: "text/xml; charset=utf-8", body: svg))
+        XCTAssertFalse(StashHTTPFraming.isSVGPayload(contentType: "image/jpeg", body: svg))
+    }
+
+    func testMaskedSecretShowsOnlyTheLastFourCharacters() {
+        let masked = StashHTTPFraming.maskedSecret("abcdefghijklmnop")
+        XCTAssertTrue(masked.hasSuffix("mnop"))
+        XCTAssertFalse(masked.contains("abcdefghijkl"))
+        XCTAssertEqual(StashHTTPFraming.maskedSecret("abcd"), "••••")
+        XCTAssertEqual(StashHTTPFraming.maskedSecret("  "), "")
+    }
+
+    func testResumeChoiceSkipsTheStartAndTheEnd() {
+        let resume = StashHTTPFraming.resumeDecision(resume: 754, duration: 3600)
+        XCTAssertTrue(resume.showsResume)
+        XCTAssertEqual(resume.startAt, 754)
+        let nearStart = StashHTTPFraming.resumeDecision(resume: 4, duration: 3600)
+        XCTAssertFalse(nearStart.showsResume)
+        XCTAssertEqual(nearStart.startAt, 0)
+        let nearEnd = StashHTTPFraming.resumeDecision(resume: 3500, duration: 3600)
+        XCTAssertTrue(nearEnd.watched)
+        XCTAssertFalse(nearEnd.showsResume)
+        XCTAssertEqual(StashHTTPFraming.resumeSavePoint(position: 3500, duration: 3600), 0)
+        XCTAssertEqual(StashHTTPFraming.resumeSavePoint(position: 754, duration: 3600), 754)
+    }
+
+    func testDirectPlayUsesIOSContainersAndCodecs() {
+        let mp4 = StashHTTPFraming.directPlayDecision(format: "mov,mp4,m4a,3gp,3g2,mj2", videoCodec: "h264", audioCodec: "aac")
+        XCTAssertTrue(mp4.playDirect)
+        let hevc = StashHTTPFraming.directPlayDecision(format: "mp4", videoCodec: "hevc", audioCodec: "alac")
+        XCTAssertTrue(hevc.playDirect)
+        let silent = StashHTTPFraming.directPlayDecision(format: "m4v", videoCodec: "h264", audioCodec: "")
+        XCTAssertTrue(silent.playDirect)
+        let mkv = StashHTTPFraming.directPlayDecision(format: "matroska,webm", videoCodec: "h264", audioCodec: "aac")
+        XCTAssertFalse(mkv.playDirect)
+        let opus = StashHTTPFraming.directPlayDecision(format: "mov,mp4,m4a,3gp,3g2,mj2", videoCodec: "h264", audioCodec: "opus")
+        XCTAssertFalse(opus.playDirect)
+        let streams = [
+            StashHTTPFraming.NamedStream(label: "Direct stream", mimeType: "video/mp4", url: "/scene/1/stream"),
+            StashHTTPFraming.NamedStream(label: "HLS 4K (2160p)", mimeType: "application/vnd.apple.mpegurl", url: "/scene/1/stream.m3u8?resolution=FOUR_K"),
+            StashHTTPFraming.NamedStream(label: "HLS", mimeType: "application/vnd.apple.mpegurl", url: "/scene/1/stream.m3u8?resolution=ORIGINAL")
+        ]
+        XCTAssertEqual(StashHTTPFraming.directStreamURL(streams), "/scene/1/stream")
+        XCTAssertEqual(StashHTTPFraming.hlsStreamURL(streams), "/scene/1/stream.m3u8?resolution=ORIGINAL")
+    }
+
+    func testLogCapKeepsTheNewestBytes() {
+        let short = StashHTTPFraming.capNewestLog("short log", limit: 220)
+        XCTAssertFalse(short.truncated)
+        XCTAssertEqual(short.text, "short log")
+        let bulky = String(repeating: "x", count: 1000)
+        let capped = StashHTTPFraming.capNewestLog(bulky, limit: 220)
+        XCTAssertTrue(capped.truncated)
+        XCTAssertTrue(capped.text.hasPrefix("[truncated]"))
+        XCTAssertLessThanOrEqual(capped.text.utf8.count, 220)
+        XCTAssertTrue(capped.text.hasSuffix("x"))
+    }
+
+    func testErrorLogsStayWhenDebugLoggingIsOff() {
+        XCTAssertTrue(StashHTTPFraming.recordsLog(levelRank: 4, debugEnabled: false, force: false))
+        XCTAssertTrue(StashHTTPFraming.recordsLog(levelRank: 3, debugEnabled: false, force: false))
+        XCTAssertFalse(StashHTTPFraming.recordsLog(levelRank: 2, debugEnabled: false, force: false))
+        XCTAssertFalse(StashHTTPFraming.recordsLog(levelRank: 1, debugEnabled: false, force: false))
+        XCTAssertFalse(StashHTTPFraming.recordsLog(levelRank: 0, debugEnabled: true, force: false))
+        XCTAssertTrue(StashHTTPFraming.recordsLog(levelRank: 0, debugEnabled: false, force: true))
+        XCTAssertTrue(StashHTTPFraming.recordsLog(levelRank: 1, debugEnabled: true, force: false))
+    }
+
+    func testReconnectDelayBacksOffAndCaps() {
+        let delays = (1...7).map { StashHTTPFraming.reconnectDelay(attempt: $0) }
+        XCTAssertEqual(delays, [1, 2, 4, 8, 16, 32, 32])
+    }
+
     func testReferencedAssetsSkipIconAndKeepModuleScript() {
         let html = """
         <link rel="shortcut icon" href="data:,">
