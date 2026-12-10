@@ -2,61 +2,118 @@ import AVKit
 import Combine
 import SwiftUI
 
-private enum HomeMenu: Hashable {
-    case watching, random, all
+private enum RecentShortcut: Hashable {
+    case watching, random
 }
 
-struct HomeView: View {
+struct RecentlyAddedView: View {
     @State private var openedSceneID: String?
-    @State private var showAllRecent = false
-    @State private var homeMenu: HomeMenu?
+    @State private var shortcut: RecentShortcut?
+    @State private var scenes: [StashScene] = []
+    @State private var page = 1
+    @State private var total = 0
+    @State private var pageSize = 12
+    @State private var loading = true
+    @State private var error: String?
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                homeButton("Continue watching", id: "homeContinue") { homeMenu = .watching }
-                homeButton("Random", id: "homeRandom") { homeMenu = .random }
-                homeButton("All scenes", id: "allScenes") { homeMenu = .all }
+            HStack {
+                Button("Continue watching") { shortcut = .watching }
+                    .accessibilityIdentifier("homeContinue")
+                Spacer()
+                Button("Random") { shortcut = .random }
+                    .accessibilityIdentifier("homeRandom")
             }
-            RecentlyAddedBoard(openScene: { openedSceneID = $0 }, showAll: { showAllRecent = true })
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            GeometryReader { geo in
+                recentPage(width: geo.size.width, height: geo.size.height)
+            }
         }
-        .navigationTitle("Home")
-        .debugScreen("Home")
+        .navigationTitle("Recently Added")
+        .debugScreen("Recently Added")
         .navigationDestination(item: $openedSceneID) { sceneID in
             SceneDetailView(id: sceneID)
         }
-        .navigationDestination(item: $homeMenu) { menu in
-            homeDestination(menu)
-        }
-        .navigationDestination(isPresented: $showAllRecent) {
-            SceneBrowser(title: "Recently added", preset: .recent)
+        .navigationDestination(item: $shortcut) { item in
+            if item == .watching {
+                SceneBrowser(title: "Continue watching", preset: .continueWatching)
+            } else {
+                SceneBrowser(title: "Random", preset: .random)
+            }
         }
     }
 
-    private func homeButton(_ title: String, id: String, action: @escaping () -> Void) -> some View {
-        VStack(spacing: 0) {
-            Button(action: action) {
-                Text(title)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .accessibilityIdentifier(id)
-            Divider()
-        }
+    private func recentPage(width: CGFloat, height: CGFloat) -> some View {
+        let layout = RecentLayout.fit(width: max(0, width - 32), height: height)
+        return recentBody(layout: layout)
+            .frame(width: width, height: height, alignment: .top)
+            .task(id: layout.capacity) { await reload(limit: layout.capacity) }
     }
 
     @ViewBuilder
-    private func homeDestination(_ menu: HomeMenu) -> some View {
-        switch menu {
-        case .watching:
-            SceneBrowser(title: "Continue watching", preset: .continueWatching)
-        case .random:
-            SceneBrowser(title: "Random", preset: .random)
-        case .all:
-            SceneBrowser()
+    private func recentBody(layout: RecentLayout) -> some View {
+        if loading && scenes.isEmpty {
+            RecentPlaceholderGrid(layout: layout)
+        } else if let error, scenes.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(error).foregroundStyle(.red)
+                Button("Try again") { Task { await reload(limit: layout.capacity) } }
+            }
+            .padding(.horizontal, 16)
+        } else if scenes.isEmpty {
+            Text("No scenes have been added yet.")
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+        } else {
+            ScrollView {
+                RecentSceneGrid(scenes: scenes, layout: layout, openScene: { openedSceneID = $0 }, onLast: {
+                    Task { await loadMore() }
+                })
+            }
         }
+    }
+
+    private func reload(limit: Int) async {
+        pageSize = max(limit, 1)
+        page = 1
+        loading = scenes.isEmpty
+        defer { loading = false }
+        do {
+            let result = try await fetch(page: 1, perPage: pageSize)
+            scenes = result.items
+            total = result.count
+            error = nil
+        } catch {
+            if scenes.isEmpty { self.error = error.localizedDescription }
+        }
+    }
+
+    private func loadMore() async {
+        guard !loading, scenes.count < total else { return }
+        loading = true
+        defer { loading = false }
+        let next = page + 1
+        do {
+            let result = try await fetch(page: next, perPage: pageSize)
+            let seen = Set(scenes.map(\.id))
+            scenes.append(contentsOf: result.items.filter { !seen.contains($0.id) })
+            total = result.count
+            page = next
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func fetch(page: Int, perPage: Int) async throws -> (count: Int, items: [StashScene]) {
+        var query = StashGraphQL.SceneQuery()
+        query.sort = "created_at"
+        query.direction = "DESC"
+        query.perPage = perPage
+        query.page = page
+        return try await StashClient.shared.scenes(query)
     }
 }
 
@@ -116,6 +173,7 @@ private struct RecentSceneGrid: View {
     var scenes: [StashScene]
     var layout: RecentLayout
     var openScene: (String) -> Void
+    var onLast: () -> Void
 
     var body: some View {
         LazyVGrid(columns: layout.items, alignment: .leading, spacing: 8) {
@@ -135,92 +193,12 @@ private struct RecentSceneGrid: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("recentScene-\(scene.displayTitle)")
+                .onAppear {
+                    if scene.id == scenes.last?.id { onLast() }
+                }
             }
         }
         .padding(.horizontal, 16)
-    }
-}
-
-private struct RecentlyAddedBoard: View {
-    var openScene: (String) -> Void
-    var showAll: () -> Void
-    @State private var scenes: [StashScene] = []
-    @State private var loading = true
-    @State private var error: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Recently added")
-                    .font(.headline)
-                Spacer()
-                Button("See all", action: showAll)
-                    .accessibilityIdentifier("seeAllRecent")
-            }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            GeometryReader { geo in
-                recentContent(width: geo.size.width, height: geo.size.height)
-            }
-        }
-    }
-
-    private func recentContent(width: CGFloat, height: CGFloat) -> some View {
-        let layout = RecentLayout.fit(width: max(0, width - 32), height: height)
-        return recentPage(layout: layout)
-            .frame(width: width, height: height, alignment: .top)
-            .task(id: layout.capacity) { await load(limit: layout.capacity) }
-    }
-
-    @ViewBuilder
-    private func recentPage(layout: RecentLayout) -> some View {
-        if loading && scenes.isEmpty {
-            RecentPlaceholderGrid(layout: layout)
-        } else if let error, scenes.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(error).foregroundStyle(.red)
-                Button("Try again") { Task { await load(limit: layout.capacity) } }
-            }
-            .padding(.horizontal, 16)
-        } else if scenes.isEmpty {
-            Text("No scenes have been added yet.")
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 16)
-        } else {
-            ScrollView {
-                RecentSceneGrid(
-                    scenes: Array(scenes.prefix(layout.capacity)),
-                    layout: layout,
-                    openScene: openScene
-                )
-            }
-            .scrollBounceBehavior(.basedOnSize)
-        }
-    }
-
-    private func load(limit: Int) async {
-        let target = max(limit, 1)
-        loading = scenes.isEmpty
-        defer { loading = false }
-        var page = 1
-        var collected: [StashScene] = []
-        do {
-            while collected.count < target && page <= 5 {
-                var query = StashGraphQL.SceneQuery()
-                query.sort = "created_at"
-                query.direction = "DESC"
-                query.perPage = min(40, target)
-                query.page = page
-                let result = try await StashClient.shared.scenes(query)
-                collected.append(contentsOf: result.items)
-                if result.items.count < query.perPage || collected.count >= result.count { break }
-                page += 1
-            }
-            scenes = Array(collected.prefix(target))
-            error = nil
-        } catch {
-            if scenes.isEmpty { self.error = error.localizedDescription }
-        }
     }
 }
 

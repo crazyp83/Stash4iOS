@@ -153,7 +153,13 @@ struct MainTabView: View {
     var body: some View {
         TabView {
             NavigationStack {
-                HomeView()
+                RecentlyAddedView()
+                    .navigationDestination(for: Nav.self) { StashDestination(nav: $0) }
+            }
+            .tabItem { Label("Recently Added", systemImage: "clock") }
+
+            NavigationStack {
+                SceneBrowser()
                     .navigationDestination(for: Nav.self) { StashDestination(nav: $0) }
             }
             .tabItem { Label("Scenes", systemImage: "film") }
