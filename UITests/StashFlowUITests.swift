@@ -78,6 +78,7 @@ final class StashFlowUITests: XCTestCase {
         XCTAssertTrue(app.buttons["editScene"].waitForExistence(timeout: 20))
 
         app.tabBars.buttons["Settings"].tap()
+        for _ in 0..<3 { app.swipeUp() }
         tap(id: "openAdvanced", in: app)
         XCTAssertTrue(app.staticTexts["lastError"].waitForExistence(timeout: 10))
         let selfTest = app.segmentedControls.buttons["Self-test"]

@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var server = StashSettings.serverURL ?? ""
     @State private var trust = StashSettings.trustServerCertificate
     @State private var confirmSignOut = false
+    @State private var showAdvanced = false
 
     var body: some View {
         Form {
@@ -86,7 +87,7 @@ struct SettingsView: View {
             }
 
             Section {
-                NavigationLink("Advanced") { AdvancedSettingsView() }
+                Button("Advanced") { showAdvanced = true }
                     .accessibilityIdentifier("openAdvanced")
             } header: {
                 Text("Advanced")
@@ -97,6 +98,9 @@ struct SettingsView: View {
         .navigationTitle("Settings")
         .debugScreen("Settings")
         .navigationDestination(for: Nav.self) { StashDestination(nav: $0) }
+        .navigationDestination(isPresented: $showAdvanced) {
+            AdvancedSettingsView()
+        }
         .confirmationDialog("Sign out on this iPhone?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { Task { await store.signOut() } }
             Button("Cancel", role: .cancel) {}
