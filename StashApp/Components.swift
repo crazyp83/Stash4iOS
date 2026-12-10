@@ -58,6 +58,8 @@ struct StashDestination: View {
             ImageDetailView(id: id)
         case .serverSettings:
             ServerSettingsView()
+        case .tasks:
+            TasksView()
         case .logs:
             LogsView()
         case .debug:

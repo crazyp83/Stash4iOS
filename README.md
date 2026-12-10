@@ -17,7 +17,7 @@ The queries, filters, and task names follow the Stash v0.32 GraphQL schema.
 - Galleries and images: a grid, a full-screen viewer you can swipe, and basic edits.
 - A marker list.
 - Server settings for the common general and interface options, library paths, and read-only plugin and scraper lists.
-- Tasks: Scan, Generate, Auto Tag, Clean, Identify, and plugin tasks. The queue follows `jobsSubscribe` over a `graphql-transport-ws` websocket, and falls back to polling `jobQueue` when that connection fails. The reason is written in Debug. You can stop a job. Logs are on the Tasks tab.
+- Tasks: Scan, Generate, Auto Tag, Clean, Identify, and plugin tasks. The queue follows `jobsSubscribe` over a `graphql-transport-ws` websocket, and falls back to polling `jobQueue` when that connection fails. The reason is written in Debug. You can stop a job. Logs are on the Tasks screen in Settings.
 - App settings: server address, API key, the certificate switch, appearance, sign out, acknowledgements, and Advanced. Advanced holds debug logging, Send debug log, the self-test, and the last error. Debug logging is off on a new install. Errors are still recorded when that switch is off.
 
 Images and thumbnails are loaded with the same sign-in and cached on the device.

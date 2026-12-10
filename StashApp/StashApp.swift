@@ -170,11 +170,6 @@ struct MainTabView: View {
             .tabItem { Label("Library", systemImage: "square.grid.2x2") }
 
             NavigationStack {
-                TasksView()
-            }
-            .tabItem { Label("Tasks", systemImage: "checklist") }
-
-            NavigationStack {
                 SettingsView()
             }
             .tabItem { Label("Settings", systemImage: "gearshape") }

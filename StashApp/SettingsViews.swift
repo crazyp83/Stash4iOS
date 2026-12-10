@@ -78,6 +78,8 @@ struct SettingsView: View {
 
             Section("Server") {
                 NavigationLink("Stash settings", value: Nav.serverSettings)
+                NavigationLink("Tasks", value: Nav.tasks)
+                    .accessibilityIdentifier("openTasks")
                 Button("Sign out", role: .destructive) { confirmSignOut = true }
             }
 

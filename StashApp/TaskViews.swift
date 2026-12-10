@@ -25,6 +25,7 @@ struct TasksView: View {
     @State private var scrapers: [StashScraper] = []
     @State private var boxes: [StashBoxRef] = []
     @State private var pluginTasks: [StashPluginTask] = []
+    @State private var plugins: [StashPlugin] = []
     @State private var identifySource = ""
     @State private var notice: String?
 
@@ -113,8 +114,17 @@ struct TasksView: View {
             if !pluginTasks.isEmpty {
                 Section("Plugin tasks") {
                     ForEach(pluginTasks) { task in
-                        Button(task.plugin?.name.map { "\($0): \(task.name ?? "Task")" } ?? (task.name ?? "Task")) {
+                        Button {
                             Task { await runPlugin(task) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(pluginTaskTitle(task))
+                                Text(pluginTaskDescription(task))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                 }
@@ -131,6 +141,7 @@ struct TasksView: View {
             await store.refreshJobs()
             scrapers = (try? await StashClient.shared.scrapers()) ?? []
             pluginTasks = (try? await StashClient.shared.pluginTasks()) ?? []
+            plugins = (try? await StashClient.shared.plugins()) ?? []
             if let config = try? await StashClient.shared.configuration() {
                 boxes = config.general.stashBoxes ?? []
             }
@@ -178,6 +189,30 @@ struct TasksView: View {
         }
         guard let input else { notice = "Choose an identify source."; return }
         await start(StashClient.identifyMutation, input, "metadataIdentify", "Identify")
+    }
+
+    private func pluginTaskTitle(_ task: StashPluginTask) -> String {
+        let taskName = task.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pluginName = task.plugin?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let pluginName, !pluginName.isEmpty {
+            return "\(pluginName): \(taskName?.isEmpty == false ? taskName! : "Task")"
+        }
+        return taskName?.isEmpty == false ? taskName! : "Task"
+    }
+
+    private func pluginTaskDescription(_ task: StashPluginTask) -> String {
+        let taskName = task.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pluginName = task.plugin?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let named = (taskName?.isEmpty == false) ? taskName! : "this task"
+        let pluginLabel = (pluginName?.isEmpty == false) ? pluginName! : "plugin"
+        if let pluginID = task.plugin?.id, let plugin = plugins.first(where: { $0.id == pluginID }) {
+            let fromTask = plugin.tasks?.first { $0.name == task.name }?.description?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !fromTask.isEmpty { return fromTask }
+            let fromPlugin = plugin.description?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !fromPlugin.isEmpty { return fromPlugin }
+        }
+        return "Runs \(named) from the \(pluginLabel) plugin."
     }
 
     private func runPlugin(_ task: StashPluginTask) async {

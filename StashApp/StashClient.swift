@@ -1426,7 +1426,7 @@ extension StashClient {
 
     fileprivate static let configureGeneral = "mutation ConfigureGeneral($input: ConfigGeneralInput!) { configureGeneral(input: $input) { parallelTasks } }"
     fileprivate static let configureInterface = "mutation ConfigureInterface($input: ConfigInterfaceInput!) { configureInterface(input: $input) { language } }"
-    fileprivate static let plugins = "{ plugins { id name description version enabled } }"
+    fileprivate static let plugins = "{ plugins { id name description version enabled tasks { name description } } }"
     fileprivate static let scrapers = "{ listScrapers(types: [SCENE, GALLERY, IMAGE, GROUP, PERFORMER]) { id name } }"
     fileprivate static let pluginTasks = "{ pluginTasks { name description plugin { id name } } }"
     fileprivate static let jobQueue = "{ jobQueue { id status description progress error subTasks } }"

@@ -267,12 +267,18 @@ struct SavedFilterItem: Identifiable {
     let objectFilter: [String: Any]
 }
 
+struct StashPluginTaskInfo: Decodable, Hashable {
+    var name: String?
+    var description: String?
+}
+
 struct StashPlugin: Decodable, Identifiable, Hashable {
     let id: String
     var name: String?
     var description: String?
     var version: String?
     var enabled: Bool?
+    var tasks: [StashPluginTaskInfo]?
 }
 
 struct StashPluginTask: Decodable, Identifiable, Hashable {
@@ -383,6 +389,7 @@ enum Nav: Hashable {
     case gallery(String)
     case image(String)
     case serverSettings
+    case tasks
     case logs
     case debug
 }
