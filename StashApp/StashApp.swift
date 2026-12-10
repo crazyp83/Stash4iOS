@@ -82,14 +82,14 @@ struct RootView: View {
         .overlay {
             if locked && StashSettings.faceIDLock {
                 VStack(spacing: 12) {
-                    Text("Stash is locked")
+                    Text("Stash4iOS is locked")
                     Button("Unlock") { Task { await unlock() } }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.background)
             }
         }
-        .alert("Stash", isPresented: messagePresented) {
+        .alert("Stash4iOS", isPresented: messagePresented) {
             Button("OK", role: .cancel) { store.alertMessage = nil }
         } message: {
             Text(store.alertMessage ?? "")
@@ -140,7 +140,7 @@ struct RootView: View {
             locked = false
             return
         }
-        let ok = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Stash")) ?? false
+        let ok = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Stash4iOS")) ?? false
         if ok { locked = false }
     }
 
@@ -231,7 +231,7 @@ struct SignInView: View {
                         .accessibilityIdentifier("openAdvanced")
                 }
             }
-            .navigationTitle("Stash")
+            .navigationTitle("Stash4iOS")
             .debugScreen("Sign in")
             .onAppear {
                 server = StashSettings.serverURL ?? ""

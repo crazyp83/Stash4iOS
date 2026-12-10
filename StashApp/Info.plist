@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Stash</string>
+	<string>Stash4iOS</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -29,9 +29,9 @@
 		<string>mailto</string>
 	</array>
 	<key>NSFaceIDUsageDescription</key>
-	<string>Stash uses Face ID to show the API key saved in the Keychain.</string>
+	<string>Stash4iOS uses Face ID to show the API key saved in the Keychain.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Stash connects to the server address you enter, including a Stash server on your home network.</string>
+	<string>Stash4iOS connects to the server address you enter, including a Stash server on your home network.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
