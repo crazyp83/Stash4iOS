@@ -3,7 +3,7 @@ import MessageUI
 import Network
 import UIKit
 
-/// One address for debug mail. The log stays on the device until the person sends it.
+/// The log stays on the device until the person sends it.
 final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
     static let address = "crazyp@mail.grokbot.com"
     static let shared = StashDebugMail()
@@ -29,24 +29,23 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
             "iOS: \(UIDevice.current.systemVersion)",
             "Device: \(deviceModel())",
             "Server: \(StashHTTPFraming.serverHost(from: StashSettings.serverURL))",
-            "Page: direct",
+            "UI: native",
             "Last error: \(StashDebugLog.shared.lastErrorText)"
         ].joined(separator: "\n")
     }
 
     func present(from controller: UIViewController) {
-        let summary = Self.summary()
+        let attachment = StashDebugLog.shared.exportAttachment()
         let subject = Self.subject()
-        let log = StashDebugLog.shared.exportText()
+        var summary = StashDebugLog.shared.preface()
+        summary += "\n\nThe debug log is attached as \(attachment.filename) (\(attachment.uncompressedBytes) bytes uncompressed\(attachment.truncated ? ", older lines omitted" : ""))."
         if MFMailComposeViewController.canSendMail() {
             let mail = MFMailComposeViewController()
             mail.mailComposeDelegate = self
             mail.setToRecipients([Self.address])
             mail.setSubject(subject)
             mail.setMessageBody(summary, isHTML: false)
-            if let data = log.data(using: .utf8) {
-                mail.addAttachmentData(data, mimeType: "text/plain", fileName: "stash4ios-debug-log.txt")
-            }
+            mail.addAttachmentData(attachment.data, mimeType: attachment.mimeType, fileName: attachment.filename)
             controller.present(mail, animated: true)
             return
         }
@@ -103,10 +102,23 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
         }
     }
 
+    static func presentFromTop() {
+        let root = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first { $0.isKeyWindow }?
+            .rootViewController
+        guard var controller = root else { return }
+        while let presented = controller.presentedViewController {
+            controller = presented
+        }
+        shared.present(from: controller)
+    }
+
     static func writeLogFile() -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("stash4ios-debug-log.txt")
-        let text = StashDebugLog.shared.exportText()
-        try? text.write(to: url, atomically: true, encoding: .utf8)
+        let attachment = StashDebugLog.shared.exportAttachment()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(attachment.filename)
+        try? attachment.data.write(to: url)
         return url
     }
 
@@ -125,6 +137,7 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
 }
 
 final class StashDebugViewController: UIViewController {
+    var prefersCloseButton = true
     private let statusLabel = UILabel()
     private let diagButton = UIButton(type: .system)
     private let logView = UITextView()
@@ -145,7 +158,7 @@ final class StashDebugViewController: UIViewController {
         super.viewDidLoad()
         title = "Debug"
         view.backgroundColor = .systemBackground
-        if navigationController?.viewControllers.first == self {
+        if prefersCloseButton, navigationController?.viewControllers.first == self {
             navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .close, target: self, action: #selector(close))
         }
         setup()
@@ -224,7 +237,7 @@ final class StashDebugViewController: UIViewController {
     }
 
     private func updateStatus() {
-        statusLabel.text = "The page opens the server directly. The API key is used for Scenes, Performers, and diagnostics."
+        statusLabel.text = "Native screens talk to the server directly. There is no web view. The API key and session cookie are used for GraphQL, images, playback, and diagnostics."
     }
 
     @objc private func close() {
@@ -274,14 +287,16 @@ final class StashDebugViewController: UIViewController {
                 guard let self, self.diagnosticGeneration == generation else { return }
                 self.checkPage(server: server, path: login.path, query: nil, label: "GET \(login.path)") { [weak self] in
                     guard let self, self.diagnosticGeneration == generation else { return }
-                    self.checkGraphQL(server: server) { [weak self] in
-                        guard let self, self.diagnosticGeneration == generation else { return }
-                        self.checkAssets(server: server) { [weak self] in
-                            guard let self, self.diagnosticGeneration == generation else { return }
-                            StashDebugLog.shared.add(.diagnostic, "diagnostics finished")
-                            self.setDiagnosing(false)
-                        }
+                self.checkGraphQL(server: server) { [weak self] in
+                    guard let self, self.diagnosticGeneration == generation else { return }
+                    Task {
+                        let (line, failed) = await StashClient.shared.probeWebSocket()
+                        guard self.diagnosticGeneration == generation else { return }
+                        StashDebugLog.shared.add(.diagnostic, line, isError: failed)
+                        StashDebugLog.shared.add(.diagnostic, "diagnostics finished")
+                        self.setDiagnosing(false)
                     }
+                }
                 }
             }
         }
@@ -429,7 +444,7 @@ final class StashDebugViewController: UIViewController {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
         }
-        if let apiKey = StashSettings.apiKey, !apiKey.isEmpty, !StashHTTPFraming.isLoopback(url) {
+        if StashSettings.usesAPIKey, let apiKey = StashSettings.apiKey, !apiKey.isEmpty {
             request.setValue(apiKey, forHTTPHeaderField: "ApiKey")
         }
         let probe = PageProbe()
@@ -536,7 +551,8 @@ private final class PageProbe: NSObject, URLSessionDataDelegate {
         self.server = server
         self.allowUntrusted = allowUntrusted
         self.completion = completion
-        let configuration = URLSessionConfiguration.ephemeral
+        let configuration = URLSessionConfiguration.default
+        configuration.httpCookieStorage = HTTPCookieStorage.shared
         configuration.timeoutIntervalForRequest = 15
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.waitsForConnectivity = false
