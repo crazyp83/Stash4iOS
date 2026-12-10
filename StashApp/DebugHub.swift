@@ -2,7 +2,6 @@ import Network
 import SwiftUI
 
 struct DebugHub: View {
-    @EnvironmentObject private var store: StashStore
     @StateObject private var tests = StashSelfTest.shared
     @State private var page = 0
     @State private var search = ""
@@ -120,12 +119,6 @@ struct DebugHub: View {
                 Button(tests.running ? "Running" : "Run all tests") { Task { await tests.runAll() } }
                     .disabled(tests.running)
                     .accessibilityIdentifier("runAllTests")
-                if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
-                    Button("Simulate offline") { store.setOfflineForTest(true) }
-                        .accessibilityIdentifier("simulateOffline")
-                    Button("Simulate online") { store.setOfflineForTest(false) }
-                        .accessibilityIdentifier("simulateOnline")
-                }
             }
             Section("One area") {
                 ForEach(["Auth", "Scenes", "Playback", "Library", "Tasks", "Search"], id: \.self) { area in

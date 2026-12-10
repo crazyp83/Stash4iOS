@@ -120,6 +120,7 @@ struct SettingsView: View {
 }
 
 struct AdvancedSettingsView: View {
+    @EnvironmentObject private var store: StashStore
     @State private var lastError = StashDebugLog.shared.lastErrorText
 
     var body: some View {
@@ -145,6 +146,12 @@ struct AdvancedSettingsView: View {
                     .foregroundStyle(.secondary)
                 Button("Send debug log") { StashDebugMail.presentFromTop() }
                     .accessibilityIdentifier("sendDebugLog")
+                if ProcessInfo.processInfo.arguments.contains("--ui-testing") {
+                    Button("Simulate offline") { store.setOfflineForTest(true) }
+                        .accessibilityIdentifier("simulateOffline")
+                    Button("Simulate online") { store.setOfflineForTest(false) }
+                        .accessibilityIdentifier("simulateOnline")
+                }
             }
             .padding(.horizontal)
             .padding(.top, 8)
