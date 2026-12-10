@@ -62,37 +62,37 @@ struct HomeView: View {
 
 private struct RecentLayout {
     var columns: Int
+    var rows: Int
     var thumb: CGSize
+
+    var capacity: Int { max(columns, 1) * max(rows, 1) }
 
     var items: [GridItem] {
         Array(repeating: GridItem(.fixed(thumb.width), spacing: 8), count: max(columns, 1))
     }
 
+    /// Readable 16:9 columns across the width, then as many full rows as the height can hold.
     static func fit(width: CGFloat, height: CGFloat) -> RecentLayout {
-        let colGap: CGFloat = 8
-        let rowGap: CGFloat = 8
-        let chrome = rowGap + 32
-        var chosen = 2
-        var size = CGSize(width: 120, height: 67.5)
-        var matched = false
-        for cols in 2...8 {
-            let cellW = (width - colGap * CGFloat(cols - 1)) / CGFloat(cols)
-            if cellW < 88 { break }
-            let cellH = cellW * 9 / 16
-            if cellH * 2 + chrome <= height {
-                chosen = cols
-                size = CGSize(width: cellW, height: cellH)
-                matched = true
+        let gap: CGFloat = 8
+        let label: CGFloat = 22
+        let minWidth: CGFloat = 96
+        let safeWidth = max(width, 1)
+        let safeHeight = max(height, 1)
+        var columns = 2
+        var cols = 8
+        while cols >= 2 {
+            let cellW = (safeWidth - gap * CGFloat(cols - 1)) / CGFloat(cols)
+            if cellW >= minWidth {
+                columns = cols
+                break
             }
+            cols -= 1
         }
-        if !matched {
-            let cellW = max(44, (width - colGap) / 2)
-            let maxH = max(36, (height - chrome) / 2)
-            let widthFit = min(cellW, maxH * 16 / 9)
-            size = CGSize(width: widthFit, height: widthFit * 9 / 16)
-            chosen = 2
-        }
-        return RecentLayout(columns: chosen, thumb: size)
+        let cellW = max(44, (safeWidth - gap * CGFloat(columns - 1)) / CGFloat(columns))
+        let thumbH = cellW * 9 / 16
+        let rowH = thumbH + label + gap
+        let rows = max(1, Int(floor((safeHeight + gap) / rowH)))
+        return RecentLayout(columns: columns, rows: rows, thumb: CGSize(width: cellW, height: thumbH))
     }
 }
 
@@ -101,7 +101,7 @@ private struct RecentPlaceholderGrid: View {
 
     var body: some View {
         LazyVGrid(columns: layout.items, alignment: .leading, spacing: 8) {
-            ForEach(0..<(layout.columns * 2), id: \.self) { _ in
+            ForEach(0..<layout.capacity, id: \.self) { _ in
                 RoundedRectangle(cornerRadius: 8)
                     .fill(Color.secondary.opacity(0.18))
                     .frame(width: layout.thumb.width, height: layout.thumb.height)
@@ -160,21 +160,26 @@ private struct RecentlyAddedBoard: View {
             .padding(.horizontal, 16)
             .padding(.top, 12)
             GeometryReader { geo in
-                recentContent(width: max(0, geo.size.width - 32), height: geo.size.height)
+                recentContent(width: geo.size.width, height: geo.size.height)
             }
         }
-        .task { await load() }
+    }
+
+    private func recentContent(width: CGFloat, height: CGFloat) -> some View {
+        let layout = RecentLayout.fit(width: max(0, width - 32), height: height)
+        return recentPage(layout: layout)
+            .frame(width: width, height: height, alignment: .top)
+            .task(id: layout.capacity) { await load(limit: layout.capacity) }
     }
 
     @ViewBuilder
-    private func recentContent(width: CGFloat, height: CGFloat) -> some View {
-        let layout = RecentLayout.fit(width: width, height: height)
+    private func recentPage(layout: RecentLayout) -> some View {
         if loading && scenes.isEmpty {
             RecentPlaceholderGrid(layout: layout)
         } else if let error, scenes.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text(error).foregroundStyle(.red)
-                Button("Try again") { Task { await load() } }
+                Button("Try again") { Task { await load(limit: layout.capacity) } }
             }
             .padding(.horizontal, 16)
         } else if scenes.isEmpty {
@@ -182,27 +187,39 @@ private struct RecentlyAddedBoard: View {
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 16)
         } else {
-            RecentSceneGrid(
-                scenes: Array(scenes.prefix(layout.columns * 2)),
-                layout: layout,
-                openScene: openScene
-            )
+            ScrollView {
+                RecentSceneGrid(
+                    scenes: Array(scenes.prefix(layout.capacity)),
+                    layout: layout,
+                    openScene: openScene
+                )
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
-    private func load() async {
-        loading = true
+    private func load(limit: Int) async {
+        let target = max(limit, 1)
+        loading = scenes.isEmpty
         defer { loading = false }
+        var page = 1
+        var collected: [StashScene] = []
         do {
-            var query = StashGraphQL.SceneQuery()
-            query.sort = "created_at"
-            query.direction = "DESC"
-            query.perPage = 16
-            query.page = 1
-            scenes = try await StashClient.shared.scenes(query).items
+            while collected.count < target && page <= 5 {
+                var query = StashGraphQL.SceneQuery()
+                query.sort = "created_at"
+                query.direction = "DESC"
+                query.perPage = min(40, target)
+                query.page = page
+                let result = try await StashClient.shared.scenes(query)
+                collected.append(contentsOf: result.items)
+                if result.items.count < query.perPage || collected.count >= result.count { break }
+                page += 1
+            }
+            scenes = Array(collected.prefix(target))
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            if scenes.isEmpty { self.error = error.localizedDescription }
         }
     }
 }

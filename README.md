@@ -4,7 +4,7 @@ Stash4iOS is an unofficial iOS client for [Stash](https://github.com/stashapp/st
 
 If Stash4iOS is useful, you can [sponsor the work on GitHub](https://github.com/sponsors/crazyp83).
 
-Stash4iOS is a native iPhone and iPad app for your own [Stash](https://github.com/stashapp/stash) server. Version 2.0.5 does not use a web view. You point it at your server. It does not ship with a server address. After a password login it can save the server API key in the Keychain and send it as the `ApiKey` header. The API key field then shows that saved key with only the last four characters visible. Debug mail attaches a gzip of the newest log, kept under about 5 MB uncompressed. The job socket closes in the background and reconnects when the app is open again. Built-in SVG images and logos are drawn in the app. A default placeholder that is not a real photo is shown as a symbol.
+Stash4iOS is a native iPhone and iPad app for your own [Stash](https://github.com/stashapp/stash) server. Version 2.0.6 does not use a web view. You point it at your server. It does not ship with a server address. After a password login it can save the server API key in the Keychain and send it as the `ApiKey` header. The API key field then shows that saved key with only the last four characters visible. Debug mail attaches a gzip of the newest log, kept under about 5 MB uncompressed. The job socket closes in the background and reconnects when the app is open again. Built-in SVG images and logos are drawn in the app. A default placeholder that is not a real photo is shown as a symbol.
 
 The queries, filters, and task names follow the Stash v0.32 GraphQL schema.
 
@@ -36,11 +36,11 @@ The bundle id is `com.crazyp83.stash4ios`.
 
 There are no app extensions, app groups, or keychain access groups. If one is added later, derive it from this bundle id, for example `group.com.crazyp83.stash4ios`.
 
-The marketing version is `MARKETING_VERSION` in `project.yml`, currently `2.0.5`. GitHub Actions sets the build number, `CURRENT_PROJECT_VERSION`, to the workflow run number.
+The marketing version is `MARKETING_VERSION` in `project.yml`, currently `2.0.6`. GitHub Actions sets the build number, `CURRENT_PROJECT_VERSION`, to the workflow run number.
 
 ## Build
 
-The app targets iOS 17. GitHub Actions builds the simulator tests, then a separate job runs them without rebuilding, then builds an unsigned IPA on every push and pull request to `main`. The test job downloads the official Stash v0.32.0 macOS binary, starts it on localhost with a fresh database, and generates a throwaway username, password, and API key for that run. Nothing in the repository or the workflow is a real server address or a real key. The unsigned IPA is published only after that simulator job passes. The IPA is for sideloading with Esign or a similar tool. Signing is left off on purpose. The release is tagged `ios-` plus the marketing version, for example `ios-2.0.5`.
+The app targets iOS 17. GitHub Actions builds the simulator tests, then a separate job runs them without rebuilding, then builds an unsigned IPA on every push and pull request to `main`. The test job downloads the official Stash v0.32.0 macOS binary, starts it on localhost with a fresh database, and generates a throwaway username, password, and API key for that run. Nothing in the repository or the workflow is a real server address or a real key. The unsigned IPA is published only after that simulator job passes. The IPA is for sideloading with Esign or a similar tool. Signing is left off on purpose. The release is tagged `ios-` plus the marketing version, for example `ios-2.0.6`.
 
 ## Third-party notices
 
