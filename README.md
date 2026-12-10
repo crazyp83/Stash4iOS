@@ -2,6 +2,8 @@
 
 Stash4iOS is an unofficial iOS client for [Stash](https://github.com/stashapp/stash). It is not affiliated with or endorsed by the Stash project. Stash is licensed under AGPL-3.0. This app only talks to a Stash server over its API and does not include any Stash code.
 
+If Stash4iOS is useful, you can [sponsor the work on GitHub](https://github.com/sponsors/crazyp83).
+
 Stash4iOS is a native iPhone and iPad app for your own [Stash](https://github.com/stashapp/stash) server. Version 2.0.4 does not use a web view. You point it at your server. It does not ship with a server address. After a password login it can save the server API key in the Keychain and send it as the `ApiKey` header. The API key field then shows that saved key with only the last four characters visible. Debug mail attaches a gzip of the newest log, kept under about 5 MB uncompressed. The job socket closes in the background and reconnects when the app is open again. Built-in SVG images and logos are drawn in the app. A default placeholder that is not a real photo is shown as a symbol.
 
 The queries, filters, and task names follow the Stash v0.32 GraphQL schema.

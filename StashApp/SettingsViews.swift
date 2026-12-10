@@ -170,6 +170,9 @@ struct AdvancedSettingsView: View {
 struct AcknowledgementsView: View {
     var body: some View {
         ScrollView {
+            Link("Sponsor on GitHub", destination: URL(string: "https://github.com/sponsors/crazyp83")!)
+                .padding(.horizontal)
+                .padding(.top)
             Text(Self.notice)
                 .font(.footnote)
                 .frame(maxWidth: .infinity, alignment: .leading)
