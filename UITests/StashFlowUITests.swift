@@ -132,12 +132,9 @@ final class StashFlowUITests: XCTestCase {
     }
 
     private func openScene(_ title: String, in app: XCUIApplication) {
-        let cards = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title))
-        let identified = element("scene-\(title)", in: app)
-        let card = cards.firstMatch
-        XCTAssertTrue(card.waitForExistence(timeout: 30) || identified.waitForExistence(timeout: 5), "missing scene \(title)")
-        let target = card.exists ? card : identified
-        target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        let scene = element("scene-\(title)", in: app)
+        XCTAssertTrue(scene.waitForExistence(timeout: 30), "missing scene \(title)")
+        scene.tap()
         let edit = app.descendants(matching: .any)["editScene"]
         let editLabel = app.buttons["Edit"]
         let opened = edit.waitForExistence(timeout: 20) || editLabel.waitForExistence(timeout: 5)

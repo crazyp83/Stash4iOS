@@ -40,6 +40,7 @@ struct SceneBrowser: View {
     @State private var showFilters = false
     @State private var draft = SceneFilterDraft()
     @State private var saved: [SavedFilterItem] = []
+    @State private var openedSceneID: String?
     @AppStorage("sceneLayoutGrid") private var storedGrid = true
 
     private var loadKey: String {
@@ -90,6 +91,9 @@ struct SceneBrowser: View {
         }
         .navigationTitle(title)
         .debugScreen("Scenes")
+        .navigationDestination(item: $openedSceneID) { sceneID in
+            SceneDetailView(id: sceneID)
+        }
         .searchable(text: $query)
         .refreshable { await reload() }
         .toolbar { toolbar }
@@ -128,7 +132,9 @@ struct SceneBrowser: View {
     }
 
     private func sceneLink(_ scene: StashScene, card: Bool) -> some View {
-        NavigationLink(value: Nav.scene(scene.id)) {
+        Button {
+            openedSceneID = scene.id
+        } label: {
             if card {
                 SceneCard(scene: scene)
             } else {
