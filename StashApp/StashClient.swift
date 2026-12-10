@@ -257,8 +257,13 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         _ = try await graphql(query: Self.deleteMarker, variables: ["id": id])
     }
 
-    func performers(text: String, page: Int, sort: String, direction: String) async throws -> (count: Int, items: [StashPerformer]) {
-        try await fetchPage(StashPerformer.self, query: Self.findPerformers, variables: StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: sort, direction: direction), root: "findPerformers", list: "performers")
+    func performers(text: String, page: Int, sort: String, direction: String, gender: String? = nil) async throws -> (count: Int, items: [StashPerformer]) {
+        var variables = StashGraphQL.findVariables(text: text, page: page, perPage: 40, sort: sort, direction: direction)
+        let selected = gender?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !selected.isEmpty {
+            variables["performer_filter"] = ["gender": ["value": selected, "modifier": "EQUALS"]]
+        }
+        return try await fetchPage(StashPerformer.self, query: Self.findPerformers, variables: variables, root: "findPerformers", list: "performers")
     }
 
     func performer(id: String) async throws -> StashPerformer {
@@ -1276,8 +1281,8 @@ extension StashClient {
     fileprivate static let deleteMarker = "mutation DeleteMarker($id: ID!) { sceneMarkerDestroy(id: $id) }"
 
     fileprivate static let findPerformers = """
-    query FindPerformers($filter: FindFilterType) {
-      findPerformers(filter: $filter) {
+    query FindPerformers($filter: FindFilterType, $performer_filter: PerformerFilterType) {
+      findPerformers(filter: $filter, performer_filter: $performer_filter) {
         count
         performers { id name disambiguation gender country favorite rating100 image_path scene_count }
       }

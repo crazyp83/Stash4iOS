@@ -17,17 +17,69 @@ struct LibraryHome: View {
     }
 }
 
+private struct PerformerGenderFilter: View {
+    @Binding var gender: String
+
+    static let choices: [(String, String)] = [
+        ("", "All"),
+        ("FEMALE", "Female"),
+        ("MALE", "Male"),
+        ("TRANSGENDER_FEMALE", "Transgender Female"),
+        ("TRANSGENDER_MALE", "Transgender Male"),
+        ("INTERSEX", "Intersex"),
+        ("NON_BINARY", "Non-Binary")
+    ]
+
+    private var title: String {
+        Self.choices.first { $0.0 == gender }?.1 ?? "Female"
+    }
+
+    var body: some View {
+        Menu {
+            Picker("Gender", selection: $gender) {
+                ForEach(Self.choices, id: \.0) { choice in
+                    Text(choice.1).tag(choice.0)
+                }
+            }
+        } label: {
+            Text(title)
+        }
+        .accessibilityIdentifier("performerGender")
+    }
+}
+
 struct PerformerBrowser: View {
     @StateObject private var model = PageModel<StashPerformer>()
     @State private var query = ""
     @State private var committed = ""
     @State private var sort = "name"
     @State private var direction = "ASC"
+    @State private var gender = StashSettings.performerGender
 
     var body: some View {
         browser
-            .task(id: "\(committed)|\(sort)|\(direction)") { await reload() }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !gender.isEmpty {
+                    HStack {
+                        Text("Gender: \(PerformerGenderFilter.choices.first { $0.0 == gender }?.1 ?? gender)")
+                        Spacer()
+                        Button("All") { gender = "" }
+                            .accessibilityIdentifier("performerGenderAll")
+                    }
+                    .font(.subheadline)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(.bar)
+                }
+            }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    PerformerGenderFilter(gender: $gender)
+                }
+            }
+            .task(id: "\(committed)|\(sort)|\(direction)|\(gender)") { await reload() }
             .onChange(of: query) { _, newValue in debounce(newValue) }
+            .onChange(of: gender) { _, newValue in StashSettings.performerGender = newValue }
     }
 
     private var browser: some View {
@@ -50,7 +102,7 @@ struct PerformerBrowser: View {
 
     private func reload() async { await model.reload(fetch: fetch) }
     private func fetch(_ page: Int) async throws -> (count: Int, items: [StashPerformer]) {
-        try await StashClient.shared.performers(text: committed, page: page, sort: sort, direction: direction)
+        try await StashClient.shared.performers(text: committed, page: page, sort: sort, direction: direction, gender: gender)
     }
     private func debounce(_ newValue: String) {
         Task {

@@ -11,6 +11,7 @@ enum StashSettings {
     static let hasSessionCookieKey = "hasSessionCookie"
     static let declinedGenerateKey = "declinedAPIKeyGenerate"
     static let debugLoggingKey = "debugLoggingEnabled"
+    static let performerGenderKey = "performerGenderFilter"
     static let authModeKey = "authMode"
     static let faceIDLockKey = "faceIDLock"
     static let cellularResolutionKey = "cellularResolution"
@@ -76,6 +77,15 @@ enum StashSettings {
     static var trustServerCertificate: Bool {
         get { UserDefaults.standard.bool(forKey: trustServerCertificateKey) }
         set { UserDefaults.standard.set(newValue, forKey: trustServerCertificateKey) }
+    }
+
+    /// Missing means Female. An empty string is the saved All choice.
+    static var performerGender: String {
+        get {
+            if UserDefaults.standard.object(forKey: performerGenderKey) == nil { return "FEMALE" }
+            return UserDefaults.standard.string(forKey: performerGenderKey) ?? ""
+        }
+        set { UserDefaults.standard.set(newValue, forKey: performerGenderKey) }
     }
 
     /// Missing means off. A saved true or false is kept for people who already chose.
