@@ -119,8 +119,10 @@ final class StashFlowUITests: XCTestCase {
     }
 
     private func tap(id: String, in app: XCUIApplication) {
-        let control = element(id, in: app)
-        XCTAssertTrue(control.waitForExistence(timeout: 20), "missing \(id)")
+        let matches = app.descendants(matching: .any).matching(identifier: id)
+        XCTAssertTrue(matches.firstMatch.waitForExistence(timeout: 20), "missing \(id)")
+        let visible = matches.allElementsBoundByIndex.reversed().first { $0.isHittable }
+        let control = visible ?? matches.firstMatch
         if !control.isHittable {
             app.swipeUp()
         }
