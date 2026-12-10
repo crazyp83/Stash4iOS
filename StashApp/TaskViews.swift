@@ -20,12 +20,12 @@ struct TasksView: View {
     @State private var tagPerformers = true
     @State private var tagStudios = true
     @State private var tagTags = true
-    @State private var cleanDryRun = true
-    @State private var cleanGeneratedDryRun = true
     @State private var scrapers: [StashScraper] = []
     @State private var boxes: [StashBoxRef] = []
     @State private var pluginTasks: [StashPluginTask] = []
     @State private var identifySource = ""
+    @State private var backupBlobs = false
+    @State private var confirmBackup = false
     @State private var notice: String?
 
     var body: some View {
@@ -86,12 +86,6 @@ struct TasksView: View {
                 Toggle("Tags", isOn: $tagTags)
                 Button("Start auto tag") { Task { await runAutoTag() } }
             }
-            Section("Clean") {
-                Toggle("Dry run", isOn: $cleanDryRun)
-                Button("Clean metadata") { Task { await runClean() } }
-                Toggle("Dry run generated files", isOn: $cleanGeneratedDryRun)
-                Button("Clean generated files") { Task { await runCleanGenerated() } }
-            }
             Section("Identify") {
                 if scrapers.isEmpty && boxes.isEmpty {
                     Text("No scene scrapers or stash-box endpoints are configured.")
@@ -119,13 +113,29 @@ struct TasksView: View {
                     }
                 }
             }
+            Section("Database backup") {
+                Text("Writes a backup zip on the server. This does not delete scenes, generated files, or the current database.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Toggle("Include blob files", isOn: $backupBlobs)
+                Button("Back up database") { confirmBackup = true }
+            }
             Section {
+                Text("Clean, deleting generated files, removing a library path, migrations, database import, optimise, and API key regeneration are under Settings, Stash settings, Risky Actions.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 NavigationLink("Logs", value: Nav.logs)
             }
         }
         .navigationTitle("Tasks")
         .debugScreen("Tasks")
         .navigationDestination(for: Nav.self) { StashDestination(nav: $0) }
+        .confirmationDialog("Back up the database?", isPresented: $confirmBackup, titleVisibility: .visible) {
+            Button("Back up") { Task { await runBackup() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Stash writes a backup zip on the server. Nothing is deleted.")
+        }
         .refreshable { await store.refreshJobs() }
         .task {
             await store.refreshJobs()
@@ -159,12 +169,13 @@ struct TasksView: View {
         await start(StashClient.autoTagMutation, input, "metadataAutoTag", "Auto tag")
     }
 
-    private func runClean() async {
-        await start(StashClient.cleanMutation, StashGraphQL.cleanInput(dryRun: cleanDryRun), "metadataClean", "Clean")
-    }
-
-    private func runCleanGenerated() async {
-        await start(StashClient.cleanGeneratedMutation, StashGraphQL.cleanGeneratedInput(dryRun: cleanGeneratedDryRun), "metadataCleanGenerated", "Clean generated")
+    private func runBackup() async {
+        do {
+            let path = try await StashClient.shared.backupDatabase(includeBlobs: backupBlobs)
+            notice = "Backup written. \(path)"
+        } catch {
+            notice = error.localizedDescription
+        }
     }
 
     private func runIdentify() async {

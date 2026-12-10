@@ -34,6 +34,8 @@ final class StashFlowUITests: XCTestCase {
         useKey.tap()
 
         XCTAssertTrue(app.staticTexts["All scenes"].waitForExistence(timeout: 40))
+        XCTAssertTrue(app.staticTexts["Recently added"].waitForExistence(timeout: 20))
+        XCTAssertTrue(app.descendants(matching: .any)["seeAllRecent"].waitForExistence(timeout: 10))
         tap(id: "allScenes", in: app)
         openScene("uitest-h264", in: app)
         XCTAssertTrue(app.buttons["resumeButton"].waitForExistence(timeout: 20))
@@ -78,6 +80,32 @@ final class StashFlowUITests: XCTestCase {
         XCTAssertTrue(app.buttons["editScene"].waitForExistence(timeout: 20))
 
         app.tabBars.buttons["Settings"].tap()
+        var foundSettings = app.descendants(matching: .any)["openServerSettings"].waitForExistence(timeout: 2)
+        if !foundSettings {
+            for _ in 0..<4 {
+                app.swipeUp()
+                if app.descendants(matching: .any)["openServerSettings"].waitForExistence(timeout: 2) {
+                    foundSettings = true
+                    break
+                }
+            }
+        }
+        XCTAssertTrue(foundSettings, "Stash settings row was not on the Settings screen")
+        tap(id: "openServerSettings", in: app)
+        let save = app.descendants(matching: .any)["saveGeneral"]
+        XCTAssertTrue(save.waitForExistence(timeout: 30))
+        let enabled = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: save)
+        wait(for: [enabled], timeout: 30)
+        let access = app.switches["logAccess"]
+        XCTAssertTrue(access.waitForExistence(timeout: 10))
+        let startedOn = (access.value as? String) == "1"
+        access.tap()
+        let firstSave = waitForSave(in: app)
+        XCTAssertNotEqual((access.value as? String) == "1", startedOn)
+        access.tap()
+        waitForSave(in: app, previous: firstSave)
+        XCTAssertEqual((access.value as? String) == "1", startedOn)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
         for _ in 0..<3 { app.swipeUp() }
         tap(id: "openAdvanced", in: app)
         XCTAssertTrue(app.staticTexts["lastError"].waitForExistence(timeout: 10))
@@ -115,6 +143,17 @@ final class StashFlowUITests: XCTestCase {
         let banner = app.staticTexts["offlineBanner"]
         let gone = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: banner)
         wait(for: [gone], timeout: 5)
+    }
+
+    private func waitForSave(in app: XCUIApplication, previous: String = "") -> String {
+        tap(id: "saveGeneral", in: app)
+        let notice = app.descendants(matching: .any)["saveNotice"]
+        let changed = expectation(
+            for: NSPredicate(format: "label != %@ AND label BEGINSWITH 'Saved'", previous),
+            evaluatedWith: notice
+        )
+        wait(for: [changed], timeout: 30)
+        return notice.label
     }
 
     private func tap(id: String, in app: XCUIApplication) {

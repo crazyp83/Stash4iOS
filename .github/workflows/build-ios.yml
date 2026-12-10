@@ -318,7 +318,7 @@ jobs:
         set -euo pipefail
         TAG="ios-${VERSION}"
         NOTES=$(cat <<EOF
-        Unsigned iOS build of Stash ${VERSION} (${BUILD_NUMBER}).
+        Unsigned iOS build of Stash4iOS ${VERSION} (${BUILD_NUMBER}).
 
         Import StashApp.ipa into eSign and sign it with your own certificate before installing it.
 
@@ -330,7 +330,7 @@ jobs:
           gh release delete "$TAG" --yes --cleanup-tag
         fi
         gh release create "$TAG" StashApp.ipa \
-          --title "Stash ${VERSION}" \
+          --title "Stash4iOS ${VERSION}" \
           --notes "$NOTES" \
           --target "$GITHUB_SHA"
 

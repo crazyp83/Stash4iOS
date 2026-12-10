@@ -192,8 +192,11 @@ public enum StashHTTPFraming {
     }
 
     private static func secretKey(_ key: String) -> Bool {
-        let name = key.lowercased().replacingOccurrences(of: "_", with: "")
-        return ["password", "apikey", "authorization", "cookie", "setcookie", "token", "session", "secret"].contains(name)
+        let name = key.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
+        if ["password", "apikey", "authorization", "cookie", "setcookie", "token", "session", "secret"].contains(name) {
+            return true
+        }
+        return name.contains("apikey") || name.contains("password") || name.contains("token") || name.contains("secret")
     }
 
     private static func codingPath(_ path: [CodingKey]) -> String {

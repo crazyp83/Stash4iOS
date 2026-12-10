@@ -3,8 +3,9 @@ import MessageUI
 import Network
 import UIKit
 
-/// The log stays on the device until the person sends it. The draft has no preset recipient.
+/// The log stays on the device until the person sends it.
 final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
+    static let address = "crazyp@mail.grokbot.com"
     static let shared = StashDebugMail()
 
     private static let dayStamp: DateFormatter = {
@@ -41,6 +42,7 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
         if MFMailComposeViewController.canSendMail() {
             let mail = MFMailComposeViewController()
             mail.mailComposeDelegate = self
+            mail.setToRecipients([Self.address])
             mail.setSubject(subject)
             mail.setMessageBody(summary, isHTML: false)
             mail.addAttachmentData(attachment.data, mimeType: attachment.mimeType, fileName: attachment.filename)
@@ -85,6 +87,7 @@ final class StashDebugMail: NSObject, MFMailComposeViewControllerDelegate {
     private func openMailto(subject: String, body: String, from controller: UIViewController) {
         var components = URLComponents()
         components.scheme = "mailto"
+        components.path = Self.address
         components.queryItems = [
             URLQueryItem(name: "subject", value: subject),
             URLQueryItem(name: "body", value: body)

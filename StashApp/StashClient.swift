@@ -789,7 +789,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     private func applyAuth(_ request: inout URLRequest, includeKey: Bool) {
-        request.setValue("Stash4iOS/2.0.4", forHTTPHeaderField: "User-Agent")
+        request.setValue("Stash4iOS/2.0.5", forHTTPHeaderField: "User-Agent")
         if includeKey, StashSettings.usesAPIKey, let key = StashSettings.apiKey, !key.isEmpty {
             request.setValue(key, forHTTPHeaderField: "ApiKey")
         }
@@ -868,9 +868,106 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         StashDebugLog.shared.log(failed ? .error : .debug, "network", line)
     }
 
+    private func jsonBool(_ value: Any?, fallback: Bool) -> Bool {
+        if let flag = value as? Bool { return flag }
+        if let number = value as? NSNumber { return number.boolValue }
+        return fallback
+    }
+
     func systemStatusText() async throws -> String {
         let data = try await graphql(query: "{ systemStatus { status } }", variables: nil)
         return (data["systemStatus"] as? [String: Any])?["status"] as? String ?? "unknown"
+    }
+
+    func systemDetails() async throws -> [String: String] {
+        let query = "{ systemStatus { status os appSchema databaseSchema databasePath configPath ffmpegPath ffprobePath } }"
+        let data = try await graphql(query: query, variables: nil)
+        let node = data["systemStatus"] as? [String: Any] ?? [:]
+        func text(_ key: String) -> String {
+            if let value = node[key] as? String, !value.isEmpty { return value }
+            if let number = node[key] as? NSNumber { return number.stringValue }
+            return "—"
+        }
+        return [
+            "Status": text("status"),
+            "OS": text("os"),
+            "App schema": text("appSchema"),
+            "Database schema": text("databaseSchema"),
+            "Database": text("databasePath"),
+            "Config": text("configPath"),
+            "ffmpeg": text("ffmpegPath"),
+            "ffprobe": text("ffprobePath")
+        ]
+    }
+
+    func scrapingSettings() async throws -> (userAgent: String, certCheck: Bool, excludeTags: [String]) {
+        let query = "{ configuration { scraping { scraperUserAgent scraperCertCheck excludeTagPatterns } } }"
+        let data = try await graphql(query: query, variables: nil)
+        let node = ((data["configuration"] as? [String: Any])?["scraping"] as? [String: Any]) ?? [:]
+        let tags = node["excludeTagPatterns"] as? [String] ?? []
+        return (node["scraperUserAgent"] as? String ?? "", jsonBool(node["scraperCertCheck"], fallback: true), tags)
+    }
+
+    func configureScraping(_ input: [String: Any]) async throws {
+        let query = "mutation($input: ConfigScrapingInput!) { configureScraping(input: $input) { scraperCertCheck } }"
+        _ = try await graphql(query: query, variables: ["input": input])
+    }
+
+    func dlnaSettings() async throws -> (name: String, enabled: Bool, port: Int, sort: String) {
+        let query = "{ configuration { dlna { serverName enabled port videoSortOrder } } }"
+        let data = try await graphql(query: query, variables: nil)
+        let node = ((data["configuration"] as? [String: Any])?["dlna"] as? [String: Any]) ?? [:]
+        let port = (node["port"] as? NSNumber)?.intValue ?? (node["port"] as? Int) ?? 0
+        return (
+            node["serverName"] as? String ?? "",
+            jsonBool(node["enabled"], fallback: false),
+            port,
+            node["videoSortOrder"] as? String ?? ""
+        )
+    }
+
+    func configureDLNA(_ input: [String: Any]) async throws {
+        let query = "mutation($input: ConfigDLNAInput!) { configureDLNA(input: $input) { enabled } }"
+        _ = try await graphql(query: query, variables: ["input": input])
+    }
+
+    func setPluginsEnabled(_ enabled: [String: Bool]) async throws {
+        let query = "mutation($enabledMap: BoolMap!) { setPluginsEnabled(enabledMap: $enabledMap) }"
+        _ = try await graphql(query: query, variables: ["enabledMap": enabled])
+    }
+
+    func pluginConfigMap() async throws -> [String: [String: Any]] {
+        let data = try await graphql(query: "{ configuration { plugins } }", variables: nil)
+        let plugins = (data["configuration"] as? [String: Any])?["plugins"] as? [String: Any] ?? [:]
+        var maps: [String: [String: Any]] = [:]
+        for (id, value) in plugins {
+            maps[id] = value as? [String: Any] ?? [:]
+        }
+        return maps
+    }
+
+    func configurePlugin(id: String, input: [String: Any]) async throws {
+        let query = "mutation($plugin_id: ID!, $input: Map!) { configurePlugin(plugin_id: $plugin_id, input: $input) }"
+        _ = try await graphql(query: query, variables: ["plugin_id": id, "input": input])
+    }
+
+    func apiKeyIsSet() async throws -> Bool {
+        let key = try await readAPIKey()
+        return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    func backupDatabase(includeBlobs: Bool) async throws -> String {
+        let query = "mutation($input: BackupDatabaseInput!) { backupDatabase(input: $input) }"
+        let data = try await graphql(query: query, variables: ["input": ["download": false, "includeBlobs": includeBlobs]])
+        if let text = data["backupDatabase"] as? String, !text.isEmpty { return text }
+        return "Backup finished."
+    }
+
+    func startBareJob(query: String, root: String) async throws -> String {
+        let data = try await graphql(query: query, variables: nil)
+        if let text = data[root] as? String, !text.isEmpty { return text }
+        if let number = data[root] as? NSNumber { return number.stringValue }
+        throw StashAPIError.message("Stash didn't start the task.")
     }
 
     func createTag(name: String) async throws -> String {
@@ -1404,6 +1501,7 @@ extension StashClient {
       configuration {
         general {
           stashes { path excludeVideo excludeImage }
+          excludes imageExcludes
           databasePath generatedPath cachePath blobsPath metadataPath scrapersPath pluginsPath
           parallelTasks calculateMD5 videoFileNamingAlgorithm
           previewAudio previewSegments previewSegmentDuration previewExcludeStart previewExcludeEnd
@@ -1421,7 +1519,7 @@ extension StashClient {
 
     fileprivate static let configureGeneral = "mutation ConfigureGeneral($input: ConfigGeneralInput!) { configureGeneral(input: $input) { parallelTasks } }"
     fileprivate static let configureInterface = "mutation ConfigureInterface($input: ConfigInterfaceInput!) { configureInterface(input: $input) { language } }"
-    fileprivate static let plugins = "{ plugins { id name description version enabled } }"
+    fileprivate static let plugins = "{ plugins { id name description version enabled settings { name display_name description type } } }"
     fileprivate static let scrapers = "{ listScrapers(types: [SCENE, GALLERY, IMAGE, GROUP, PERFORMER]) { id name } }"
     fileprivate static let pluginTasks = "{ pluginTasks { name description plugin { id name } } }"
     fileprivate static let jobQueue = "{ jobQueue { id status description progress error subTasks } }"

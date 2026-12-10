@@ -267,12 +267,21 @@ struct SavedFilterItem: Identifiable {
     let objectFilter: [String: Any]
 }
 
+struct PluginSettingDef: Decodable, Hashable, Identifiable {
+    var id: String { name }
+    var name: String
+    var displayName: String?
+    var description: String?
+    var type: String?
+}
+
 struct StashPlugin: Decodable, Identifiable, Hashable {
     let id: String
     var name: String?
     var description: String?
     var version: String?
     var enabled: Bool?
+    var settings: [PluginSettingDef]?
 }
 
 struct StashPluginTask: Decodable, Identifiable, Hashable {
@@ -306,6 +315,8 @@ struct ServerConfig: Decodable {
 
     struct General: Decodable {
         var stashes: [LibraryPath]?
+        var excludes: [String]?
+        var imageExcludes: [String]?
         var databasePath: String?
         var generatedPath: String?
         var cachePath: String?
