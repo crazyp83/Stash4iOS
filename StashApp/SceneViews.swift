@@ -2,22 +2,21 @@ import AVKit
 import Combine
 import SwiftUI
 
+private enum HomeMenu: Hashable {
+    case watching, random, all
+}
+
 struct HomeView: View {
     @State private var openedSceneID: String?
     @State private var showAllRecent = false
+    @State private var homeMenu: HomeMenu?
 
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                homeLink("Continue watching", id: "homeContinue") {
-                    SceneBrowser(title: "Continue watching", preset: .continueWatching)
-                }
-                homeLink("Random", id: "homeRandom") {
-                    SceneBrowser(title: "Random", preset: .random)
-                }
-                homeLink("All scenes", id: "allScenes") {
-                    SceneBrowser()
-                }
+                homeButton("Continue watching", id: "homeContinue") { homeMenu = .watching }
+                homeButton("Random", id: "homeRandom") { homeMenu = .random }
+                homeButton("All scenes", id: "allScenes") { homeMenu = .all }
             }
             RecentlyAddedBoard(openScene: { openedSceneID = $0 }, showAll: { showAllRecent = true })
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -27,18 +26,36 @@ struct HomeView: View {
         .navigationDestination(item: $openedSceneID) { sceneID in
             SceneDetailView(id: sceneID)
         }
+        .navigationDestination(item: $homeMenu) { menu in
+            homeDestination(menu)
+        }
         .navigationDestination(isPresented: $showAllRecent) {
             SceneBrowser(title: "Recently added", preset: .recent)
         }
     }
 
-    private func homeLink<Destination: View>(_ title: String, id: String, @ViewBuilder destination: @escaping () -> Destination) -> some View {
+    private func homeButton(_ title: String, id: String, action: @escaping () -> Void) -> some View {
         VStack(spacing: 0) {
-            NavigationLink(title, destination: destination)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 14)
-                .accessibilityIdentifier(id)
+            Button(action: action) {
+                Text(title)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .accessibilityIdentifier(id)
             Divider()
+        }
+    }
+
+    @ViewBuilder
+    private func homeDestination(_ menu: HomeMenu) -> some View {
+        switch menu {
+        case .watching:
+            SceneBrowser(title: "Continue watching", preset: .continueWatching)
+        case .random:
+            SceneBrowser(title: "Random", preset: .random)
+        case .all:
+            SceneBrowser()
         }
     }
 }
