@@ -272,6 +272,14 @@ struct StashPluginTaskInfo: Decodable, Hashable {
     var description: String?
 }
 
+struct PluginSettingDef: Decodable, Hashable, Identifiable {
+    var id: String { name }
+    var name: String
+    var displayName: String?
+    var description: String?
+    var type: String?
+}
+
 struct StashPlugin: Decodable, Identifiable, Hashable {
     let id: String
     var name: String?
@@ -279,6 +287,7 @@ struct StashPlugin: Decodable, Identifiable, Hashable {
     var version: String?
     var enabled: Bool?
     var tasks: [StashPluginTaskInfo]?
+    var settings: [PluginSettingDef]?
 }
 
 struct StashPluginTask: Decodable, Identifiable, Hashable {
@@ -312,6 +321,8 @@ struct ServerConfig: Decodable {
 
     struct General: Decodable {
         var stashes: [LibraryPath]?
+        var excludes: [String]?
+        var imageExcludes: [String]?
         var databasePath: String?
         var generatedPath: String?
         var cachePath: String?

@@ -428,6 +428,14 @@ final class StashSelfTest: ObservableObject {
             let scrapers = try await client.scrapers()
             return "\(scrapers.count) scrapers"
         }
+        await measure("Scraping settings", "Tasks") {
+            _ = try await client.scrapingSettings()
+            return "scraping settings loaded"
+        }
+        await measure("DLNA settings", "Tasks") {
+            _ = try await client.dlnaSettings()
+            return "dlna settings loaded"
+        }
         await measure("Job queue", "Tasks") {
             let jobs = try await client.jobs()
             return "\(jobs.count) jobs"

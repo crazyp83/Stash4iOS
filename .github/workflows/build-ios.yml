@@ -2,11 +2,11 @@ name: Build Stash4iOS
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, cursor/native-stash-2-6a8b, cursor/stash-2-0-7-0527 ]
     paths-ignore:
       - "docs/**"
   pull_request:
-    branches: [ main ]
+    branches: [ main, cursor/native-stash-2-6a8b ]
     paths-ignore:
       - "docs/**"
   workflow_dispatch:
@@ -15,6 +15,34 @@ permissions:
   contents: write
 
 jobs:
+  swift-tests:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Xcode version
+      id: xcode
+      run: echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
+
+    - name: Restore package and module caches
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/Library/Caches/org.swift.swiftpm
+          ~/Library/Caches/Homebrew
+          ~/spm-source
+          ~/dd-stash/ModuleCache.noindex
+        key: modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+        restore-keys: |
+          modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+
+    - name: Test response framing
+      run: swift test
+
   build-simulator:
     runs-on: macos-latest
     timeout-minutes: 45
@@ -28,7 +56,7 @@ jobs:
       id: xcode
       run: echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
 
-    - name: Restore package, module, and Homebrew caches
+    - name: Restore package and module caches
       uses: actions/cache@v4
       with:
         path: |
@@ -36,31 +64,37 @@ jobs:
           ~/Library/Caches/Homebrew
           ~/spm-source
           ~/dd-stash/ModuleCache.noindex
-        key: modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('project.yml', 'Package.swift', '**/*.swift') }}
+        key: modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
         restore-keys: |
           modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+
+    - name: Install XcodeGen
+      id: xcodegen
+      run: |
+        brew install xcodegen
+        echo "version=$(xcodegen --version | tr -cs 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
 
     - name: Restore generated Xcode project
       id: xcodeproj
       uses: actions/cache@v4
       with:
         path: StashApp.xcodeproj
-        key: xcodegen-${{ hashFiles('project.yml') }}
-
-    - name: Test response framing
-      run: swift test
-
-    - name: Install xcodegen
-      run: brew install xcodegen
+        key: xcodegen-${{ steps.xcodegen.outputs.version }}-${{ hashFiles('project.yml') }}
 
     - name: Generate Xcode project
       if: steps.xcodeproj.outputs.cache-hit != 'true'
       run: xcodegen generate
 
+    - name: Restore simulator build intermediates
+      uses: actions/cache@v4
+      with:
+        path: ~/dd-stash/Build
+        key: intermediates-simulator-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('project.yml', 'Package.swift', 'Package.resolved', 'StashApp/**', 'LogicTests/**', 'UITests/**', 'Tests/**') }}
+
     - name: Build for simulator testing
       run: |
         set -euo pipefail
-        rm -rf "$HOME/dd-stash/Build" "$HOME/dd-stash/Index.noindex" "$HOME/dd-stash/Logs"
+        rm -rf "$HOME/dd-stash/Index.noindex" "$HOME/dd-stash/Logs"
         xcodebuild build-for-testing \
           -project StashApp.xcodeproj \
           -scheme StashApp \
@@ -81,9 +115,65 @@ jobs:
       with:
         name: simulator-build
         path: ${{ runner.temp }}/simulator-build
-        retention-days: 1
+        retention-days: 3
 
-  simulator:
+  logic-tests:
+    needs: build-simulator
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+    steps:
+    - name: Download simulator build
+      uses: actions/download-artifact@v4
+      with:
+        name: simulator-build
+        path: ${{ runner.temp }}/simulator-build
+
+    - name: Boot an iPhone simulator
+      id: simulator
+      run: |
+        set -euo pipefail
+        udid="$(xcrun simctl list devices available -j | python3 -c '
+        import json, sys
+        data = json.load(sys.stdin)
+        chosen = None
+        for runtime, devices in data.get("devices", {}).items():
+            if "iOS" not in runtime:
+                continue
+            for device in devices:
+                if device.get("isAvailable") and str(device.get("name", "")).startswith("iPhone"):
+                    chosen = device["udid"]
+                    print(device["name"], runtime, file=sys.stderr)
+                    break
+            if chosen:
+                break
+        if not chosen:
+            raise SystemExit("no iPhone simulator is available")
+        print(chosen)
+        ')"
+        echo "udid=$udid" >> "$GITHUB_OUTPUT"
+        xcrun simctl boot "$udid" || true
+        xcrun simctl bootstatus "$udid" -b
+
+    - name: Run logic tests
+      run: |
+        set -euo pipefail
+        xctestrun="$(find "$RUNNER_TEMP/simulator-build" -name '*.xctestrun' -print -quit)"
+        if [[ -z "$xctestrun" ]]; then
+          echo "the simulator build did not include an xctestrun"
+          exit 1
+        fi
+        xcodebuild test-without-building \
+          -xctestrun "$xctestrun" \
+          -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+          -only-testing:StashLogicTests \
+          -resultBundlePath "$RUNNER_TEMP/StashLogic.xcresult" \
+          -parallel-testing-enabled NO
+
+  ui-tests:
+    needs: build-simulator
     runs-on: macos-latest
     timeout-minutes: 45
     env:
@@ -91,6 +181,12 @@ jobs:
 
     steps:
     - uses: actions/checkout@v4
+
+    - name: Download simulator build
+      uses: actions/download-artifact@v4
+      with:
+        name: simulator-build
+        path: ${{ runner.temp }}/simulator-build
 
     - name: Restore Homebrew downloads and the Stash binary
       uses: actions/cache@v4
@@ -123,30 +219,10 @@ jobs:
         print(chosen)
         ')"
         echo "udid=$udid" >> "$GITHUB_OUTPUT"
-        # CoreSimulator keeps booting after this step, while the build artifact is still uploading.
         xcrun simctl boot "$udid" || true
 
     - name: Install ffmpeg
       run: brew install ffmpeg
-
-    - name: Wait for the simulator build
-      env:
-        GH_TOKEN: ${{ github.token }}
-      run: |
-        set -euo pipefail
-        for _ in $(seq 1 90); do
-          conclusion="$(gh run view "$GITHUB_RUN_ID" --json jobs --jq '.jobs[] | select(.name=="build-simulator") | .conclusion')"
-          if [[ "$conclusion" == "failure" || "$conclusion" == "cancelled" ]]; then
-            echo "the simulator build did not succeed"
-            exit 1
-          fi
-          if gh run download "$GITHUB_RUN_ID" --name simulator-build --dir "$RUNNER_TEMP/simulator-build"; then
-            exit 0
-          fi
-          sleep 20
-        done
-        echo "the simulator build was not uploaded"
-        exit 1
 
     - name: Create disposable credentials
       run: |
@@ -170,7 +246,7 @@ jobs:
         set -euo pipefail
         xcrun simctl bootstatus "${{ steps.simulator.outputs.udid }}" -b
 
-    - name: Test on the iOS Simulator
+    - name: Run UI tests
       run: |
         set -euo pipefail
         # Xcode forwards TEST_RUNNER_* into the test process and strips the prefix.
@@ -187,6 +263,7 @@ jobs:
         xcodebuild test-without-building \
           -xctestrun "$xctestrun" \
           -destination "platform=iOS Simulator,id=${{ steps.simulator.outputs.udid }}" \
+          -only-testing:StashUITests \
           -resultBundlePath "$RUNNER_TEMP/StashUI.xcresult" \
           -parallel-testing-enabled NO
 
@@ -234,6 +311,7 @@ jobs:
       with:
         name: simulator-tests
         path: artifacts
+        retention-days: 3
         if-no-files-found: warn
 
     - name: Stop disposable Stash
@@ -241,7 +319,7 @@ jobs:
       run: bash scripts/ci-stash-server.sh stop
 
   build:
-    needs: simulator
+    needs: [swift-tests, logic-tests, ui-tests]
     runs-on: macos-latest
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -253,7 +331,7 @@ jobs:
       id: xcode
       run: echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
 
-    - name: Restore package, module, and Homebrew caches
+    - name: Restore package and module caches
       uses: actions/cache@v4
       with:
         path: |
@@ -261,28 +339,42 @@ jobs:
           ~/Library/Caches/Homebrew
           ~/spm-source
           ~/dd-stash/ModuleCache.noindex
-        key: modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('project.yml', 'Package.swift', '**/*.swift') }}
+        key: modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
         restore-keys: |
           modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+
+    - name: Install XcodeGen
+      id: xcodegen
+      run: |
+        brew install xcodegen
+        echo "version=$(xcodegen --version | tr -cs 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
 
     - name: Restore generated Xcode project
       id: xcodeproj
       uses: actions/cache@v4
       with:
         path: StashApp.xcodeproj
-        key: xcodegen-${{ hashFiles('project.yml') }}
-
-    - name: Install xcodegen
-      run: brew install xcodegen
+        key: xcodegen-${{ steps.xcodegen.outputs.version }}-${{ hashFiles('project.yml') }}
 
     - name: Generate Xcode project
       if: steps.xcodeproj.outputs.cache-hit != 'true'
       run: xcodegen generate
 
+    - name: Restore device build intermediates
+      uses: actions/cache@v4
+      with:
+        path: ~/dd-stash/Build
+        key: intermediates-iphoneos-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('project.yml', 'Package.swift', 'Package.resolved', 'StashApp/**', 'LogicTests/**', 'UITests/**', 'Tests/**') }}
+
     - name: Build and Archive
       run: |
-        rm -rf "$HOME/dd-stash/Build" "$HOME/dd-stash/Index.noindex" "$HOME/dd-stash/Logs"
-        xcodebuild -project StashApp.xcodeproj -scheme StashApp -destination 'generic/platform=iOS' -sdk iphoneos -configuration Release archive -archivePath StashApp.xcarchive -derivedDataPath "$HOME/dd-stash" -clonedSourcePackagesDirPath "$HOME/spm-source" CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}"
+        rm -rf "$HOME/dd-stash/Index.noindex" "$HOME/dd-stash/Logs"
+        xcodebuild -project StashApp.xcodeproj -scheme StashApp -destination 'generic/platform=iOS' -sdk iphoneos -configuration Release archive -archivePath StashApp.xcarchive -derivedDataPath "$HOME/dd-stash" -clonedSourcePackagesDirPath "$HOME/spm-source" \
+          CODE_SIGNING_ALLOWED=NO \
+          CODE_SIGNING_REQUIRED=NO \
+          CODE_SIGN_IDENTITY="" \
+          DEVELOPMENT_TEAM="" \
+          PROVISIONING_PROFILE_SPECIFIER=""
 
     - name: Create IPA
       run: |
@@ -296,6 +388,7 @@ jobs:
       with:
         name: StashApp.ipa
         path: StashApp.ipa
+        retention-days: 3
 
     - name: Read app version
       id: version
@@ -317,6 +410,14 @@ jobs:
       run: |
         set -euo pipefail
         TAG="ios-${VERSION}"
+        if gh release view "$TAG" >/dev/null 2>&1; then
+          echo "release $TAG already exists; leaving the tag and assets unchanged"
+          exit 0
+        fi
+        if git ls-remote --tags origin "refs/tags/${TAG}" | grep -q .; then
+          echo "tag $TAG already exists; leaving it unchanged"
+          exit 0
+        fi
         NOTES=$(cat <<EOF
         Unsigned iOS build of Stash ${VERSION} (${BUILD_NUMBER}).
 
@@ -326,9 +427,6 @@ jobs:
         eSign source: https://raw.githubusercontent.com/crazyp83/Stash4iOS/main/docs/esign.json
         EOF
         )
-        if gh release view "$TAG" >/dev/null 2>&1; then
-          gh release delete "$TAG" --yes --cleanup-tag
-        fi
         gh release create "$TAG" StashApp.ipa \
           --title "Stash ${VERSION}" \
           --notes "$NOTES" \
@@ -346,7 +444,7 @@ jobs:
         app["versionDate"] = date.today().isoformat()
         app["size"] = int(os.environ["IPA_SIZE"])
         app["downloadURL"] = f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/ios-{version}/StashApp.ipa"
-        app["versionDescription"] = f"Build {os.environ['GITHUB_RUN_NUMBER']}. Sign this IPA in eSign with your own certificate, then install it."
+        app["versionDescription"] = f"Build {os.environ['BUILD_NUMBER']}. Sign this IPA in eSign with your own certificate, then install it."
         with open(path, "w") as handle:
             json.dump(data, handle, indent=2)
             handle.write("\n")

@@ -20,8 +20,6 @@ struct TasksView: View {
     @State private var tagPerformers = true
     @State private var tagStudios = true
     @State private var tagTags = true
-    @State private var cleanDryRun = true
-    @State private var cleanGeneratedDryRun = true
     @State private var scrapers: [StashScraper] = []
     @State private var boxes: [StashBoxRef] = []
     @State private var pluginTasks: [StashPluginTask] = []
@@ -87,12 +85,6 @@ struct TasksView: View {
                 Toggle("Tags", isOn: $tagTags)
                 Button("Start auto tag") { Task { await runAutoTag() } }
             }
-            Section("Clean") {
-                Toggle("Dry run", isOn: $cleanDryRun)
-                Button("Clean metadata") { Task { await runClean() } }
-                Toggle("Dry run generated files", isOn: $cleanGeneratedDryRun)
-                Button("Clean generated files") { Task { await runCleanGenerated() } }
-            }
             Section("Identify") {
                 if scrapers.isEmpty && boxes.isEmpty {
                     Text("No scene scrapers or stash-box endpoints are configured.")
@@ -130,6 +122,9 @@ struct TasksView: View {
                 }
             }
             Section {
+                Text("Clean, deleting generated files, removing a library path, migrations, database import, optimise, and API key regeneration are under Settings, Stash settings, Risky Actions.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 NavigationLink("Logs", value: Nav.logs)
             }
         }
@@ -168,14 +163,6 @@ struct TasksView: View {
         let input = StashGraphQL.autoTagInput(performers: tagPerformers, studios: tagStudios, tags: tagTags)
         guard !input.isEmpty else { notice = "Pick at least one auto-tag target."; return }
         await start(StashClient.autoTagMutation, input, "metadataAutoTag", "Auto tag")
-    }
-
-    private func runClean() async {
-        await start(StashClient.cleanMutation, StashGraphQL.cleanInput(dryRun: cleanDryRun), "metadataClean", "Clean")
-    }
-
-    private func runCleanGenerated() async {
-        await start(StashClient.cleanGeneratedMutation, StashGraphQL.cleanGeneratedInput(dryRun: cleanGeneratedDryRun), "metadataCleanGenerated", "Clean generated")
     }
 
     private func runIdentify() async {
