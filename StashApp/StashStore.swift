@@ -307,6 +307,16 @@ final class StashStore: ObservableObject {
     }
 
     func replaceAPIKey() async {
+        do {
+            try await regenerateAPIKey()
+            alertMessage = "The new API key is in the Keychain. Other clients still using the old key need this one."
+        } catch {
+            alertMessage = StashHTTPFraming.redact(error.localizedDescription)
+        }
+    }
+
+    /// Replaces the server key and stores the new value only in the Keychain. Throws when that fails.
+    func regenerateAPIKey() async throws {
         StashDebugLog.shared.log(.debug, "auth", "replacing the server API key after confirmation")
         busy = true
         defer { busy = false }
@@ -317,15 +327,13 @@ final class StashStore: ObservableObject {
             created = try await client.replaceAPIKey()
         } catch {
             refreshAuthStatus()
-            alertMessage = error.localizedDescription
-            return
+            throw error
         }
         do {
             try storeAPIKey(created, origin: .account)
         } catch {
             refreshAuthStatus()
-            alertMessage = "Stash replaced the server key, but this iPhone could not save it. \(error.localizedDescription)"
-            return
+            throw StashAPIError.message("Stash replaced the server key, but this iPhone could not save it. \(error.localizedDescription)")
         }
         do {
             let info = try await confirmAPIKeyWorks()
@@ -333,10 +341,9 @@ final class StashStore: ObservableObject {
             phase = .ready
             StashDebugLog.shared.log(.debug, "auth", "saved the replacement API key to the Keychain and switched requests to the ApiKey header")
             client.connectSocket()
-            alertMessage = "The new API key is in the Keychain. Other clients still using the old key need this one."
         } catch {
             refreshAuthStatus()
-            alertMessage = "The new API key is saved. The previous key no longer works. \(error.localizedDescription)"
+            throw StashAPIError.message("The new API key is saved in the Keychain. A request with it did not succeed yet. \(error.localizedDescription)")
         }
     }
 
@@ -393,11 +400,13 @@ final class StashStore: ObservableObject {
         }
     }
 
-    func refreshLogs() async {
+    func refreshLogs(reportError: Bool = true) async {
         do {
             logs = try await client.logs()
         } catch {
-            alertMessage = error.localizedDescription
+            if reportError {
+                alertMessage = error.localizedDescription
+            }
         }
     }
 
@@ -539,6 +548,7 @@ final class StashStore: ObservableObject {
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.refreshJobs()
+                await self?.refreshLogs(reportError: false)
                 try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }

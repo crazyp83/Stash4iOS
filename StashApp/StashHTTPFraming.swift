@@ -191,9 +191,52 @@ public enum StashHTTPFraming {
         return result
     }
 
+    /// 16 MiB. Stash `loggingSubscribe` batches can exceed the 1 MiB URLSession default.
+    public static let socketMessageBytes = 16 * 1024 * 1024
+    /// The socket is treated as live only after it stays up this long past `connection_ack`.
+    public static let socketStableSeconds: TimeInterval = 5
+    /// After repeated oversized-message failures, wait this long before opening another socket.
+    public static let socketHeldRetrySeconds: TimeInterval = 60
+
+    public static func messageTooLong(_ reason: String) -> Bool {
+        let folded = reason.lowercased()
+        return folded.contains("too long") || folded.contains("emsgsize")
+    }
+
+    /// Normal backoff, except three oversized-message failures stay on a 60s retry.
+    public static func socketRetryDelay(attempt: Int, tooLongStreak: Int, reason: String) -> TimeInterval {
+        if messageTooLong(reason), tooLongStreak >= 3 {
+            return socketHeldRetrySeconds
+        }
+        return reconnectDelay(attempt: attempt)
+    }
+
+    /// `includeBlobs` was added to `BackupDatabaseInput` in Stash 0.31.
+    public static func stashAllowsBlobBackup(_ version: String) -> Bool {
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let core = (trimmed.hasPrefix("v") || trimmed.hasPrefix("V")) ? String(trimmed.dropFirst()) : trimmed
+        let parts = core.split(whereSeparator: { $0 == "." || $0 == "-" || $0 == "+" })
+        func number(at index: Int) -> Int? {
+            guard index < parts.count else { return nil }
+            let digits = parts[index].prefix { $0.isNumber }
+            guard !digits.isEmpty, let value = Int(digits) else { return nil }
+            return value
+        }
+        guard let major = number(at: 0), let minor = number(at: 1) else { return false }
+        if major > 0 { return true }
+        return minor >= 31
+    }
+
+    public static func settingNameLooksSecret(_ name: String) -> Bool {
+        let folded = name.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
+        return folded.contains("apikey") || folded.contains("password") || folded.contains("token") || folded.contains("secret")
+    }
+
     private static func secretKey(_ key: String) -> Bool {
-        let name = key.lowercased().replacingOccurrences(of: "_", with: "")
-        return ["password", "apikey", "authorization", "cookie", "setcookie", "token", "session", "secret"].contains(name)
+        let name = key.lowercased().replacingOccurrences(of: "_", with: "").replacingOccurrences(of: "-", with: "")
+        if settingNameLooksSecret(key) { return true }
+        return ["authorization", "cookie", "setcookie", "session"].contains(name)
     }
 
     private static func codingPath(_ path: [CodingKey]) -> String {

@@ -162,6 +162,41 @@ final class StashHTTPFramingTests: XCTestCase {
         XCTAssertEqual(delays, [1, 2, 4, 8, 16, 32, 32])
     }
 
+    func testOversizedSocketStaysOnPolling() {
+        XCTAssertEqual(StashHTTPFraming.socketMessageBytes, 16 * 1024 * 1024)
+        XCTAssertEqual(StashHTTPFraming.socketStableSeconds, 5)
+        XCTAssertFalse(StashHTTPFraming.messageTooLong("timed out waiting for connection_ack"))
+        XCTAssertTrue(StashHTTPFraming.messageTooLong("The operation couldn’t be completed. Message too long"))
+        XCTAssertTrue(StashHTTPFraming.messageTooLong("POSIX error 40 EMSGSIZE"))
+        XCTAssertEqual(StashHTTPFraming.socketRetryDelay(attempt: 1, tooLongStreak: 1, reason: "Message too long"), 1)
+        XCTAssertEqual(StashHTTPFraming.socketRetryDelay(attempt: 2, tooLongStreak: 2, reason: "Message too long"), 2)
+        XCTAssertEqual(StashHTTPFraming.socketRetryDelay(attempt: 1, tooLongStreak: 3, reason: "Message too long"), 60)
+        XCTAssertEqual(StashHTTPFraming.socketRetryDelay(attempt: 4, tooLongStreak: 3, reason: "timed out"), 8)
+    }
+
+    func testBlobBackupFlagStartsAtStash031() {
+        XCTAssertFalse(StashHTTPFraming.stashAllowsBlobBackup("v0.28.1"))
+        XCTAssertFalse(StashHTTPFraming.stashAllowsBlobBackup("v0.30.1"))
+        XCTAssertTrue(StashHTTPFraming.stashAllowsBlobBackup("v0.31.0"))
+        XCTAssertTrue(StashHTTPFraming.stashAllowsBlobBackup("v0.32.0"))
+        XCTAssertTrue(StashHTTPFraming.stashAllowsBlobBackup("0.31"))
+        XCTAssertFalse(StashHTTPFraming.stashAllowsBlobBackup("development"))
+        XCTAssertFalse(StashHTTPFraming.stashAllowsBlobBackup(""))
+    }
+
+    func testSecretSettingNamesStayHidden() {
+        XCTAssertTrue(StashHTTPFraming.settingNameLooksSecret("api_key"))
+        XCTAssertTrue(StashHTTPFraming.settingNameLooksSecret("API-Key"))
+        XCTAssertTrue(StashHTTPFraming.settingNameLooksSecret("password"))
+        XCTAssertTrue(StashHTTPFraming.settingNameLooksSecret("access_token"))
+        XCTAssertTrue(StashHTTPFraming.settingNameLooksSecret("client_secret"))
+        XCTAssertFalse(StashHTTPFraming.settingNameLooksSecret("serverName"))
+        XCTAssertFalse(StashHTTPFraming.settingNameLooksSecret("maxSessionAge"))
+        let redacted = StashHTTPFraming.redactJSON(["scraper_api_key": "hidden-value", "maxSessionAge": 1200])
+        XCTAssertFalse(redacted.contains("hidden-value"))
+        XCTAssertTrue(redacted.contains("1200"))
+    }
+
     func testReferencedAssetsSkipIconAndKeepModuleScript() {
         let html = """
         <link rel="shortcut icon" href="data:,">

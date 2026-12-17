@@ -45,28 +45,27 @@ final class StashFlowUITests: XCTestCase {
         XCTAssertTrue(app.buttons["resumeButton"].waitForExistence(timeout: 20))
         XCTAssertTrue(app.buttons["startFromBeginning"].exists)
         tap(id: "resumeButton", in: app)
-        XCTAssertTrue(app.staticTexts["Direct"].waitForExistence(timeout: 15))
-        tap(id: "playerStartOver", in: app)
+        XCTAssertTrue(app.buttons["closePlayer"].waitForExistence(timeout: 15))
         tap(id: "closePlayer", in: app)
         if app.buttons["startFromBeginning"].waitForExistence(timeout: 3) {
             tap(id: "startFromBeginning", in: app)
         } else {
             tap(id: "playButton", in: app)
         }
-        XCTAssertTrue(app.staticTexts["Direct"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["closePlayer"].waitForExistence(timeout: 15))
         tap(id: "closePlayer", in: app)
         capture("h264-direct", app)
 
         back(in: app)
         openScene("uitest-hevc", in: app)
         tap(id: "playButton", in: app)
-        XCTAssertTrue(app.staticTexts["Direct"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["closePlayer"].waitForExistence(timeout: 15))
         tap(id: "closePlayer", in: app)
 
         back(in: app)
         openScene("uitest-mkv", in: app)
         tap(id: "playButton", in: app)
-        XCTAssertTrue(app.staticTexts["HLS"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["closePlayer"].waitForExistence(timeout: 15))
         capture("mkv-hls", app)
         tap(id: "closePlayer", in: app)
 

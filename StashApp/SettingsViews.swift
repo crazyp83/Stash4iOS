@@ -335,8 +335,6 @@ struct APIKeyEditor: View {
 
 struct ServerSettingsView: View {
     @State private var config: ServerConfig?
-    @State private var plugins: [StashPlugin] = []
-    @State private var scrapers: [StashScraper] = []
     @State private var error: String?
     @State private var notice: String?
     @State private var parallel = ""
@@ -355,6 +353,8 @@ struct ServerSettingsView: View {
     @State private var password = ""
     @State private var maxSessionAge = ""
     @State private var paths: [PathDraft] = []
+    @State private var excludes = ""
+    @State private var imageExcludes = ""
     @State private var language = ""
     @State private var wallShowTitle = false
     @State private var soundOnPreview = false
@@ -404,9 +404,20 @@ struct ServerSettingsView: View {
                     Toggle("Exclude video", isOn: $path.excludeVideo)
                     Toggle("Exclude images", isOn: $path.excludeImage)
                 }
-                .onDelete { paths.remove(atOffsets: $0) }
                 Button("Add path") { paths.append(PathDraft()) }
                 Button("Save library paths") { Task { await savePaths() } }
+                    .disabled(config == nil)
+                Text("Removing a path is under Risky Actions at the bottom of this screen. Saving here updates the paths above, including ones you added.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            Section {
+                TextField("Video excludes", text: $excludes, axis: .vertical)
+                TextField("Image excludes", text: $imageExcludes, axis: .vertical)
+                Text("One regular expression per line. These are the server's current exclude patterns.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                Button("Save exclude patterns") { Task { await saveExcludes() } }
                     .disabled(config == nil)
             }
             if let general = config?.general {
@@ -436,25 +447,7 @@ struct ServerSettingsView: View {
                 Toggle("Custom JavaScript enabled", isOn: $javascriptEnabled)
                 Button("Save interface") { Task { await saveInterface() } }
             }
-            Section("Plugins") {
-                if plugins.isEmpty { Text("None loaded.") }
-                ForEach(plugins) { plugin in
-                    VStack(alignment: .leading) {
-                        Text(plugin.name ?? plugin.id)
-                        Text([plugin.version, (plugin.enabled ?? false) ? "Enabled" : "Disabled"].compactMap { $0 }.joined(separator: " · "))
-                            .font(.caption).foregroundStyle(.secondary)
-                        if let description = plugin.description, !description.isEmpty {
-                            Text(description).font(.caption)
-                        }
-                    }
-                }
-            }
-            Section("Scrapers") {
-                if scrapers.isEmpty { Text("None loaded.") }
-                ForEach(scrapers) { scraper in
-                    Text(scraper.name ?? scraper.id)
-                }
-            }
+            ServerAdminSections()
         }
         .navigationTitle("Stash settings")
         .task { await load() }
@@ -486,6 +479,8 @@ struct ServerSettingsView: View {
             paths = (general.stashes ?? []).map {
                 PathDraft(path: $0.path ?? "", excludeVideo: $0.excludeVideo ?? false, excludeImage: $0.excludeImage ?? false)
             }
+            excludes = (general.excludes ?? []).joined(separator: "\n")
+            imageExcludes = (general.imageExcludes ?? []).joined(separator: "\n")
             let interface = loaded.interface
             language = interface.language ?? ""
             wallShowTitle = interface.wallShowTitle ?? false
@@ -499,11 +494,9 @@ struct ServerSettingsView: View {
             notifications = interface.notificationsEnabled ?? false
             cssEnabled = interface.cssEnabled ?? false
             javascriptEnabled = interface.javascriptEnabled ?? false
-            plugins = (try? await StashClient.shared.plugins()) ?? []
-            scrapers = (try? await StashClient.shared.scrapers()) ?? []
             error = nil
         } catch {
-            self.error = error.localizedDescription
+            self.error = friendlyConfigError(error)
         }
     }
 
@@ -545,7 +538,18 @@ struct ServerSettingsView: View {
             guard !path.isEmpty else { return nil }
             return ["path": path, "excludeVideo": draft.excludeVideo, "excludeImage": draft.excludeImage]
         }
+        let savedCount = config?.general.stashes?.filter { ($0.path ?? "").isEmpty == false }.count ?? 0
+        if stashes.count < savedCount {
+            error = "Remove a library path from Risky Actions."
+            return
+        }
         await sendGeneral(["stashes": stashes])
+    }
+
+    private func saveExcludes() async {
+        let video = excludes.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let images = imageExcludes.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        await sendGeneral(["excludes": video, "imageExcludes": images])
     }
 
     private func sendGeneral(_ input: [String: Any]) async {
@@ -555,7 +559,7 @@ struct ServerSettingsView: View {
             error = nil
             await load()
         } catch {
-            self.error = error.localizedDescription
+            self.error = friendlyConfigError(error)
         }
     }
 
@@ -580,7 +584,7 @@ struct ServerSettingsView: View {
             error = nil
             await load()
         } catch {
-            self.error = error.localizedDescription
+            self.error = friendlyConfigError(error)
         }
     }
 }

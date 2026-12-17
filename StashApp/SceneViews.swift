@@ -306,9 +306,6 @@ struct SceneBrowser: View {
             }
         }
         .onChange(of: grid) { _, newValue in storedGrid = newValue }
-        .onChange(of: model.items.map(\.id)) { _, ids in
-            StashPlayback.shared.sceneIDs = ids
-        }
     }
 
     private func sceneLink(_ scene: StashScene, card: Bool) -> some View {
@@ -618,7 +615,6 @@ struct SceneDetailView: View {
     @State private var editing = false
     @State private var playURL: PlayTarget?
     @State private var lastPlay: PlayTarget?
-    @State private var nextSceneID: String?
     @ObservedObject private var playback = StashPlayback.shared
     @State private var addingMarker = false
 
@@ -667,8 +663,7 @@ struct SceneDetailView: View {
                 fallback: target.fallback,
                 badge: target.badge,
                 resume: target.startAt,
-                duration: scene?.files?.compactMap(\.duration).first ?? 0,
-                markers: scene?.sceneMarkers ?? []
+                duration: scene?.files?.compactMap(\.duration).first ?? 0
             )
         }
         .onChange(of: playURL) { _, target in
@@ -676,14 +671,6 @@ struct SceneDetailView: View {
         }
         .onChange(of: playback.restoreToken) { _, _ in
             if playURL == nil { playURL = lastPlay }
-        }
-        .onChange(of: playback.requestedScene) { _, id in
-            guard let id else { return }
-            playback.requestedScene = nil
-            nextSceneID = id
-        }
-        .navigationDestination(item: $nextSceneID) { next in
-            SceneDetailView(id: next)
         }
     }
 
@@ -1186,7 +1173,6 @@ private struct PlayerScreen: View {
     let badge: String
     let resume: Double
     let duration: Double
-    let markers: [StashMarker]
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
     @State private var activeURL: URL?
@@ -1201,56 +1187,18 @@ private struct PlayerScreen: View {
     @StateObject private var activity = PlaybackActivity()
 
     var body: some View {
-        ZStack(alignment: .topLeading) {
+        ZStack {
             Color.black.ignoresSafeArea()
             if let player {
                 PlayerLayer(player: player, sceneID: sceneID)
                     .ignoresSafeArea()
             }
-            VStack(alignment: .leading, spacing: 8) {
-                Button("Close") { dismiss() }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("closePlayer")
-                Button("Start over") {
-                    Task { await activity.startOver() }
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("playerStartOver")
-                HStack {
-                    Button("-10s") { seek(by: -10) }
-                    Button("+10s") { seek(by: 10) }
-                    Menu("Speed") {
-                        ForEach([0.5, 1.0, 1.25, 1.5, 2.0], id: \.self) { speed in
-                            Button("\(speed, specifier: "%.2g")×") { player?.rate = Float(speed) }
-                        }
-                    }
-                    Menu("Chapters") {
-                        if markers.isEmpty { Text("No markers") }
-                        ForEach(markers) { marker in
-                            Button("\(StashFormat.clock(marker.seconds ?? 0)) \(marker.title ?? "Marker")") {
-                                if let seconds = marker.seconds {
-                                    let time = CMTime(seconds: seconds, preferredTimescale: 600)
-                                    player?.seek(to: time, completionHandler: { _ in })
-                                }
-                            }
-                        }
-                    }
-                    Button("O") { Task { try? await StashClient.shared.sceneAddO(id: sceneID) } }
-                    Button("Next") {
-                        if let next = StashPlayback.shared.nextScene(after: sceneID) {
-                            StashPlayback.shared.requestedScene = next
-                            dismiss()
-                        }
-                    }
-                    .disabled(StashPlayback.shared.nextScene(after: sceneID) == nil)
-                }
-                Text(activeBadge.isEmpty ? badge : activeBadge)
-                    .font(.caption.weight(.semibold))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(.ultraThinMaterial, in: Capsule())
-            }
-            .padding()
+        }
+        .overlay(alignment: .top) {
+            Button("Close") { dismiss() }
+                .buttonStyle(.borderedProminent)
+                .accessibilityIdentifier("closePlayer")
+                .padding(.top, 8)
         }
         .onAppear {
             activeBadge = badge
@@ -1270,14 +1218,6 @@ private struct PlayerScreen: View {
             }
             stop()
         }
-    }
-
-    private func seek(by seconds: Double) {
-        guard let player else { return }
-        let now = player.currentTime().seconds
-        let target = max(0, (now.isFinite ? now : 0) + seconds)
-        let time = CMTime(seconds: target, preferredTimescale: 600)
-        player.seek(to: time, completionHandler: { _ in })
     }
 
     private func start(_ target: URL, includeKey: Bool, seek: Double?) {
@@ -1386,17 +1326,8 @@ final class StashPlayback: ObservableObject {
 
     let controller: AVPlayerViewController
     @Published var restoreToken = 0
-    @Published var requestedScene: String?
     var pictureInPictureActive = false
     var flushResume: (() -> Void)?
-    var sceneIDs: [String] = []
-
-    func nextScene(after id: String) -> String? {
-        guard let index = sceneIDs.firstIndex(of: id) else { return nil }
-        let next = sceneIDs.index(after: index)
-        guard next < sceneIDs.endIndex else { return nil }
-        return sceneIDs[next]
-    }
 
     private init() {
         let controller = AVPlayerViewController()
@@ -1577,19 +1508,6 @@ private final class PlaybackActivity: ObservableObject {
 
     func flush(reason: String) {
         Task { await send(reason: reason) }
-    }
-
-    func startOver() async {
-        let seconds = player?.currentTime().seconds ?? 0
-        player?.seek(to: .zero, completionHandler: { _ in })
-        StashDebugLog.shared.log(.debug, "player", "start over from \(StashFormat.clock(seconds.isFinite ? seconds : 0)) scene \(sceneID)")
-        pending = 0
-        lastSent = 0
-        do {
-            try await StashClient.shared.saveActivity(id: sceneID, resume: 0, playDuration: nil)
-        } catch {
-            StashDebugLog.shared.log(.warn, "player", "start over save failed \(error.localizedDescription)")
-        }
     }
 
     private func send(reason: String) async {

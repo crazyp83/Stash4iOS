@@ -57,6 +57,8 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     private var socketStopped = true
     private var socketFailed = false
     private var socketAcked = false
+    private var tooLongStreak = 0
+    private var liveConfirmItem: DispatchWorkItem?
     private var socketSessionFallback = false
     private var socketAccepting = true
     private var reconnectAttempt = 0
@@ -650,6 +652,9 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         // KeepAlivePingInterval is only for the graphql-ws subprotocol, so this socket is not server-pinged.
         request.setValue("graphql-transport-ws", forHTTPHeaderField: "Sec-WebSocket-Protocol")
         let task = session.webSocketTask(with: request)
+        task.maximumMessageSize = StashHTTPFraming.socketMessageBytes
+        liveConfirmItem?.cancel()
+        liveConfirmItem = nil
         socketLock.lock()
         socketTask = task
         socketLock.unlock()
@@ -794,7 +799,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     private func applyAuth(_ request: inout URLRequest, includeKey: Bool) {
-        request.setValue("Stash4iOS/2.0.6", forHTTPHeaderField: "User-Agent")
+        request.setValue("Stash4iOS/2.0.7", forHTTPHeaderField: "User-Agent")
         if includeKey, StashSettings.usesAPIKey, let key = StashSettings.apiKey, !key.isEmpty {
             request.setValue(key, forHTTPHeaderField: "ApiKey")
         }
@@ -878,6 +883,112 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         return (data["systemStatus"] as? [String: Any])?["status"] as? String ?? "unknown"
     }
 
+    private func jsonBool(_ value: Any?, fallback: Bool) -> Bool {
+        if let flag = value as? Bool { return flag }
+        if let number = value as? NSNumber { return number.boolValue }
+        return fallback
+    }
+
+    func systemDetails() async throws -> [String: String] {
+        let query = "{ systemStatus { status os appSchema databaseSchema databasePath configPath ffmpegPath ffprobePath } }"
+        let data = try await graphql(query: query, variables: nil)
+        let node = data["systemStatus"] as? [String: Any] ?? [:]
+        func text(_ key: String) -> String {
+            if let value = node[key] as? String, !value.isEmpty { return value }
+            if let number = node[key] as? NSNumber { return number.stringValue }
+            return "—"
+        }
+        return [
+            "Status": text("status"),
+            "OS": text("os"),
+            "App schema": text("appSchema"),
+            "Database schema": text("databaseSchema"),
+            "Database": text("databasePath"),
+            "Config": text("configPath"),
+            "ffmpeg": text("ffmpegPath"),
+            "ffprobe": text("ffprobePath")
+        ]
+    }
+
+    func scrapingSettings() async throws -> (userAgent: String, certCheck: Bool, excludeTags: [String]) {
+        let query = "{ configuration { scraping { scraperUserAgent scraperCertCheck excludeTagPatterns } } }"
+        let data = try await graphql(query: query, variables: nil)
+        let node = ((data["configuration"] as? [String: Any])?["scraping"] as? [String: Any]) ?? [:]
+        let tags = node["excludeTagPatterns"] as? [String] ?? []
+        return (node["scraperUserAgent"] as? String ?? "", jsonBool(node["scraperCertCheck"], fallback: true), tags)
+    }
+
+    func configureScraping(_ input: [String: Any]) async throws {
+        let query = "mutation($input: ConfigScrapingInput!) { configureScraping(input: $input) { scraperCertCheck } }"
+        _ = try await graphql(query: query, variables: ["input": input])
+    }
+
+    func dlnaSettings() async throws -> (name: String, enabled: Bool, port: Int, sort: String) {
+        let query = "{ configuration { dlna { serverName enabled port videoSortOrder } } }"
+        let data = try await graphql(query: query, variables: nil)
+        let node = ((data["configuration"] as? [String: Any])?["dlna"] as? [String: Any]) ?? [:]
+        let port = (node["port"] as? NSNumber)?.intValue ?? (node["port"] as? Int) ?? 0
+        return (
+            node["serverName"] as? String ?? "",
+            jsonBool(node["enabled"], fallback: false),
+            port,
+            node["videoSortOrder"] as? String ?? ""
+        )
+    }
+
+    func configureDLNA(_ input: [String: Any]) async throws {
+        let query = "mutation($input: ConfigDLNAInput!) { configureDLNA(input: $input) { enabled } }"
+        _ = try await graphql(query: query, variables: ["input": input])
+    }
+
+    func setPluginsEnabled(_ enabled: [String: Bool]) async throws {
+        let query = "mutation($enabledMap: BoolMap!) { setPluginsEnabled(enabledMap: $enabledMap) }"
+        _ = try await graphql(query: query, variables: ["enabledMap": enabled])
+    }
+
+    func pluginConfigMap() async throws -> [String: [String: Any]] {
+        let data = try await graphql(query: "{ configuration { plugins } }", variables: nil)
+        let plugins = (data["configuration"] as? [String: Any])?["plugins"] as? [String: Any] ?? [:]
+        var maps: [String: [String: Any]] = [:]
+        for (id, value) in plugins {
+            maps[id] = value as? [String: Any] ?? [:]
+        }
+        return maps
+    }
+
+    func configurePlugin(id: String, input: [String: Any]) async throws {
+        let query = "mutation($plugin_id: ID!, $input: Map!) { configurePlugin(plugin_id: $plugin_id, input: $input) }"
+        _ = try await graphql(query: query, variables: ["plugin_id": id, "input": input])
+    }
+
+    func apiKeyIsSet() async throws -> Bool {
+        let key = try await readAPIKey()
+        return !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// `includeBlobs` is sent only when the server version is Stash 0.31 or newer.
+    func backupDatabase(includeBlobs: Bool) async throws -> String {
+        var input: [String: Any] = ["download": false]
+        if includeBlobs {
+            let info = try await version()
+            guard StashHTTPFraming.stashAllowsBlobBackup(info.version) else {
+                throw StashAPIError.message("This server is older than Stash 0.31, so a backup cannot include blob files.")
+            }
+            input["includeBlobs"] = true
+        }
+        let query = "mutation($input: BackupDatabaseInput!) { backupDatabase(input: $input) }"
+        let data = try await graphql(query: query, variables: ["input": input])
+        if let text = data["backupDatabase"] as? String, !text.isEmpty { return text }
+        return "Backup finished."
+    }
+
+    func startBareJob(query: String, root: String) async throws -> String {
+        let data = try await graphql(query: query, variables: nil)
+        if let text = data[root] as? String, !text.isEmpty { return text }
+        if let number = data[root] as? NSNumber { return number.stringValue }
+        throw StashAPIError.message("Stash didn't start the task.")
+    }
+
     func createTag(name: String) async throws -> String {
         let data = try await graphql(query: Self.createTagMutation, variables: ["input": ["name": name]])
         if let id = (data["tagCreate"] as? [String: Any])?["id"] as? String, !id.isEmpty { return id }
@@ -940,12 +1051,11 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         case .ack:
             socketLock.lock()
             socketAcked = true
-            reconnectAttempt = 0
             socketLock.unlock()
             StashDebugLog.shared.log(.info, "websocket", "connection_ack")
-            DispatchQueue.main.async { [weak self] in self?.onSocket?("live") }
             sendSocket(StashGraphQL.wsSubscribe(id: "jobs", query: StashGraphQL.jobsSubscription), generation: generation)
             sendSocket(StashGraphQL.wsSubscribe(id: "logs", query: StashGraphQL.logsSubscription), generation: generation)
+            scheduleLiveConfirmation(generation)
         case .ping:
             sendSocket(StashGraphQL.wsPong(), generation: generation)
         case .next(let id, let payload):
@@ -986,6 +1096,27 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         }
     }
 
+    private func scheduleLiveConfirmation(_ generation: Int) {
+        liveConfirmItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.socketLock.lock()
+            let current = self.socketGeneration
+            let acked = self.socketAcked
+            let failed = self.socketFailed
+            let stopped = self.socketStopped
+            self.socketLock.unlock()
+            guard current == generation, acked, !failed, !stopped else { return }
+            self.socketLock.lock()
+            self.tooLongStreak = 0
+            self.socketLock.unlock()
+            StashDebugLog.shared.log(.info, "websocket", "socket stayed up after connection_ack")
+            self.onSocket?("live")
+        }
+        liveConfirmItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + StashHTTPFraming.socketStableSeconds, execute: item)
+    }
+
     private func timeoutAck(_ generation: Int) {
         socketLock.lock()
         let acked = socketAcked
@@ -998,6 +1129,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
 
     private func failSocket(_ reason: String, generation: Int) {
         let clean = StashHTTPFraming.redact(reason)
+        liveConfirmItem?.cancel()
         socketLock.lock()
         let current = socketGeneration
         let stopped = socketStopped
@@ -1025,12 +1157,20 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
             task?.cancel(with: .goingAway, reason: nil)
             return
         }
-        if StashSettings.usesAPIKey, StashSettings.hasSessionCookie, !socketSessionFallback {
+        if StashHTTPFraming.messageTooLong(clean) {
+            socketLock.lock()
+            tooLongStreak += 1
+            socketLock.unlock()
+        } else if StashSettings.usesAPIKey, StashSettings.hasSessionCookie, !socketSessionFallback {
             socketSessionFallback = true
             StashDebugLog.shared.log(.debug, "auth", "websocket failed while the API key was in use; retrying with the session cookie")
             task?.cancel(with: .goingAway, reason: nil)
             reconnectSocketWithoutKey(generation: generation)
             return
+        } else {
+            socketLock.lock()
+            tooLongStreak = 0
+            socketLock.unlock()
         }
         StashDebugLog.shared.add(.error, "websocket \(clean)", isError: true)
         DispatchQueue.main.async { [weak self] in self?.onSocket?("polling: \(clean)") }
@@ -1046,10 +1186,14 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
             reconnectAttempt += 1
         }
         let attempt = reconnectAttempt
+        let streak = tooLongStreak
         socketLock.unlock()
         guard accepting, !stopped else { return }
         if isNetworkOffline() { return }
-        let delay = StashHTTPFraming.reconnectDelay(attempt: attempt)
+        let delay = StashHTTPFraming.socketRetryDelay(attempt: attempt, tooLongStreak: streak, reason: reason)
+        if StashHTTPFraming.messageTooLong(reason), streak >= 3 {
+            StashDebugLog.shared.log(.info, "websocket", "staying on polling; retrying the socket in \(Int(delay))s after \(streak) oversized messages")
+        }
         StashDebugLog.shared.log(.info, "websocket", "reconnect in \(Int(delay))s attempt \(attempt) after \(reason)")
         reconnectItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
@@ -1157,6 +1301,7 @@ private final class SocketProbe: NSObject, URLSessionDelegate, URLSessionWebSock
             request.setValue(apiKey, forHTTPHeaderField: "ApiKey")
         }
         let task = session.webSocketTask(with: request)
+        task.maximumMessageSize = StashHTTPFraming.socketMessageBytes
         task.resume()
         let result: (String, Bool) = await withCheckedContinuation { continuation in
             self.continuation = continuation
@@ -1409,6 +1554,7 @@ extension StashClient {
       configuration {
         general {
           stashes { path excludeVideo excludeImage }
+          excludes imageExcludes
           databasePath generatedPath cachePath blobsPath metadataPath scrapersPath pluginsPath
           parallelTasks calculateMD5 videoFileNamingAlgorithm
           previewAudio previewSegments previewSegmentDuration previewExcludeStart previewExcludeEnd
@@ -1426,7 +1572,7 @@ extension StashClient {
 
     fileprivate static let configureGeneral = "mutation ConfigureGeneral($input: ConfigGeneralInput!) { configureGeneral(input: $input) { parallelTasks } }"
     fileprivate static let configureInterface = "mutation ConfigureInterface($input: ConfigInterfaceInput!) { configureInterface(input: $input) { language } }"
-    fileprivate static let plugins = "{ plugins { id name description version enabled tasks { name description } } }"
+    fileprivate static let plugins = "{ plugins { id name description version enabled tasks { name description } settings { name display_name description type } } }"
     fileprivate static let scrapers = "{ listScrapers(types: [SCENE, GALLERY, IMAGE, GROUP, PERFORMER]) { id name } }"
     fileprivate static let pluginTasks = "{ pluginTasks { name description plugin { id name } } }"
     fileprivate static let jobQueue = "{ jobQueue { id status description progress error subTasks } }"
