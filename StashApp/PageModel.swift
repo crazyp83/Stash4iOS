@@ -29,7 +29,7 @@ final class PageModel<Item: Identifiable>: ObservableObject where Item.ID == Str
         } catch {
             guard generation == self.generation, !Task.isCancelled else { return }
             loading = false
-            self.error = error.localizedDescription
+            self.error = StashHTTPFraming.displayError(error.localizedDescription)
         }
     }
 
@@ -53,7 +53,7 @@ final class PageModel<Item: Identifiable>: ObservableObject where Item.ID == Str
         } catch {
             guard generation == self.generation, !Task.isCancelled else { return }
             loading = false
-            self.error = error.localizedDescription
+            self.error = StashHTTPFraming.displayError(error.localizedDescription)
         }
     }
 }

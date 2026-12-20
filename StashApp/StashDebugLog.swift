@@ -23,7 +23,7 @@ private func stashCrashSignal(_ code: Int32) {
 
 private func stashUncaughtException(_ exception: NSException) {
     let reason = exception.reason ?? ""
-    let text = "exception \(exception.name.rawValue): \(reason)\n"
+    let text = StashHTTPFraming.crashRecord("exception \(exception.name.rawValue): \(reason)\n")
     text.withCString { pointer in
         stashCrashFDLock.lock()
         let fd = stashCrashFD

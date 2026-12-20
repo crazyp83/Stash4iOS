@@ -670,7 +670,11 @@ struct SceneDetailView: View {
             if let target { lastPlay = target }
         }
         .onChange(of: playback.restoreToken) { _, _ in
-            if playURL == nil { playURL = lastPlay }
+            guard playURL == nil, var target = lastPlay else { return }
+            let current = StashPlayback.shared.controller.player?.currentTime().seconds
+            target.startAt = StashHTTPFraming.pipRestoreOffset(initialStart: target.startAt, currentTime: current)
+            lastPlay = target
+            playURL = target
         }
     }
 
@@ -1211,6 +1215,7 @@ private struct PlayerScreen: View {
         }
         .onDisappear {
             activity.flush(reason: "close")
+            activity.stopTicking()
             if StashPlayback.shared.pictureInPictureActive || UIApplication.shared.applicationState != .active {
                 StashPlayback.shared.holdForBackground()
                 StashDebugLog.shared.log(.debug, "player", "keeping playback for picture in picture scene \(sceneID)")
@@ -1308,6 +1313,7 @@ private struct PlayerScreen: View {
     }
 
     private func stop() {
+        activity.stopTicking()
         let seconds = player?.currentTime().seconds ?? 0
         StashDebugLog.shared.log(.info, "player", "pause scene \(sceneID)")
         player?.pause()
@@ -1315,8 +1321,8 @@ private struct PlayerScreen: View {
         watcher = nil
         trackWatch?.cancel()
         try? AVAudioSession.sharedInstance().setActive(false, options: [.notifyOthersOnDeactivation])
-        guard seconds.isFinite, seconds > 1 else { return }
-        Task { try? await StashClient.shared.saveResume(id: sceneID, seconds: seconds) }
+        guard let point = StashHTTPFraming.closeResumePoint(position: seconds, duration: duration) else { return }
+        Task { try? await StashClient.shared.saveResume(id: sceneID, seconds: point) }
     }
 }
 
@@ -1485,6 +1491,15 @@ private final class PlaybackActivity: ObservableObject {
                 await self?.tick()
             }
         }
+    }
+
+    func stopTicking() {
+        ticker?.cancel()
+        ticker = nil
+    }
+
+    deinit {
+        ticker?.cancel()
     }
 
     private func tick() async {

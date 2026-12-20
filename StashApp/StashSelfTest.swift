@@ -105,8 +105,8 @@ final class StashSelfTest: ObservableObject {
                 guard let saved = StashKeychain.read(ignoringCache: true), !saved.isEmpty else {
                     throw StashAPIError.message("API key login is on, but the Keychain has no key.")
                 }
-                _ = try await client.version()
-                guard client.lastGraphQLUsedAPIKey else {
+                let info = try await client.version()
+                guard info.usedAPIKey else {
                     throw StashAPIError.message("the version request did not keep the ApiKey header")
                 }
                 return "Keychain has a key and requests include the ApiKey header. The value is not shown."

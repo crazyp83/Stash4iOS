@@ -115,6 +115,86 @@ final class StashHTTPFramingTests: XCTestCase {
         XCTAssertEqual(StashHTTPFraming.resumeSavePoint(position: 754, duration: 3600), 754)
     }
 
+    func testCloseResumeKeepsNearEndNormalization() {
+        XCTAssertEqual(StashHTTPFraming.closeResumePoint(position: 3500, duration: 3600), 0)
+        XCTAssertEqual(StashHTTPFraming.closeResumePoint(position: 754, duration: 3600), 754)
+        XCTAssertNil(StashHTTPFraming.closeResumePoint(position: 0.4, duration: 3600))
+        XCTAssertNil(StashHTTPFraming.closeResumePoint(position: .nan, duration: 3600))
+        // A follow-up close save must not replace a cleared 0 with the raw playhead.
+        let flushed = StashHTTPFraming.resumeSavePoint(position: 3500, duration: 3600)
+        let closed = StashHTTPFraming.closeResumePoint(position: 3500, duration: 3600)
+        XCTAssertEqual(flushed, 0)
+        XCTAssertEqual(closed, flushed)
+        XCTAssertNotEqual(closed, 3500)
+    }
+
+    func testPictureInPictureRestoreUsesTheLivePlayhead() {
+        XCTAssertEqual(StashHTTPFraming.pipRestoreOffset(initialStart: 120, currentTime: 845), 845)
+        XCTAssertEqual(StashHTTPFraming.pipRestoreOffset(initialStart: 120, currentTime: nil), 120)
+        XCTAssertEqual(StashHTTPFraming.pipRestoreOffset(initialStart: 120, currentTime: .nan), 120)
+        XCTAssertEqual(StashHTTPFraming.pipRestoreOffset(initialStart: 120, currentTime: 0), 120)
+        XCTAssertNotEqual(StashHTTPFraming.pipRestoreOffset(initialStart: 120, currentTime: 845), 120)
+    }
+
+    func testFaceIDUnlockFailsClosedAndCoversTheSwitcher() {
+        let unavailable = StashHTTPFraming.deviceUnlockDecision(canEvaluate: false, succeeded: false)
+        XCTAssertFalse(unavailable.unlocked)
+        XCTAssertEqual(unavailable.message, "Set a device passcode to unlock Stash4iOS.")
+        let declined = StashHTTPFraming.deviceUnlockDecision(canEvaluate: true, succeeded: false)
+        XCTAssertFalse(declined.unlocked)
+        XCTAssertEqual(declined.message, "Unlock failed. Try again.")
+        let opened = StashHTTPFraming.deviceUnlockDecision(canEvaluate: true, succeeded: true)
+        XCTAssertTrue(opened.unlocked)
+        XCTAssertNil(opened.message)
+        XCTAssertTrue(StashHTTPFraming.shouldCoverLibrary(faceIDLock: true, sceneIsActive: false, locked: false))
+        XCTAssertTrue(StashHTTPFraming.shouldCoverLibrary(faceIDLock: true, sceneIsActive: true, locked: true))
+        XCTAssertFalse(StashHTTPFraming.shouldCoverLibrary(faceIDLock: true, sceneIsActive: true, locked: false))
+        XCTAssertFalse(StashHTTPFraming.shouldCoverLibrary(faceIDLock: false, sceneIsActive: false, locked: true))
+    }
+
+    func testUIErrorsAndCrashRecordsAreRedacted() {
+        let ui = StashHTTPFraming.displayError("ApiKey: super-secret was denied")
+        XCTAssertFalse(ui.contains("super-secret"))
+        XCTAssertTrue(ui.contains("[redacted]"))
+        let crash = StashHTTPFraming.crashRecord("exception NSInvalidArgumentException: password=hunter2 token: abc123")
+        XCTAssertFalse(crash.contains("hunter2"))
+        XCTAssertFalse(crash.contains("abc123"))
+        XCTAssertTrue(crash.contains("[redacted]"))
+        XCTAssertEqual(StashHTTPFraming.displayError("   "), "The server returned an error.")
+    }
+
+    func testLockedFlagStaysConsistentAcrossConcurrentUpdates() {
+        let flag = StashHTTPFraming.LockedFlag()
+        DispatchQueue.concurrentPerform(iterations: 500) { index in
+            flag.record(index.isMultiple(of: 2))
+            _ = flag.value
+        }
+        flag.record(true)
+        XCTAssertTrue(flag.value)
+        flag.record(false)
+        XCTAssertFalse(flag.value)
+
+        let group = DispatchGroup()
+        let queue = DispatchQueue(label: "stash.flag", attributes: .concurrent)
+        for _ in 0..<200 {
+            group.enter()
+            queue.async {
+                flag.record(true)
+                _ = flag.value
+                group.leave()
+            }
+            group.enter()
+            queue.async {
+                flag.record(false)
+                _ = flag.value
+                group.leave()
+            }
+        }
+        XCTAssertEqual(group.wait(timeout: .now() + 5), .success)
+        flag.record(true)
+        XCTAssertTrue(flag.value)
+    }
+
     func testDirectPlayUsesIOSContainersAndCodecs() {
         let mp4 = StashHTTPFraming.directPlayDecision(format: "mov,mp4,m4a,3gp,3g2,mj2", videoCodec: "h264", audioCodec: "aac")
         XCTAssertTrue(mp4.playDirect)

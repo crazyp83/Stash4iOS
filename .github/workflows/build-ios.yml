@@ -401,7 +401,7 @@ jobs:
         echo "ipa_size=$(stat -f%z StashApp.ipa)" >> "$GITHUB_OUTPUT"
 
     - name: Publish unsigned IPA as a GitHub Release
-      if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+      if: github.event_name != 'pull_request'
       env:
         GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         VERSION: ${{ steps.version.outputs.version }}

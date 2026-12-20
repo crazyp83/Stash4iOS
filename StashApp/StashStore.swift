@@ -103,7 +103,7 @@ final class StashStore: ObservableObject {
             phase = .signedOut
         } catch {
             client.disconnectSocket()
-            phase = .failed(error.localizedDescription)
+            phase = .failed(StashHTTPFraming.displayError(error.localizedDescription))
         }
     }
 
@@ -120,7 +120,7 @@ final class StashStore: ObservableObject {
             refreshAuthStatus()
             await prepareAPIKeyOffer(force: false)
         } catch {
-            alertMessage = error.localizedDescription
+            alertMessage = StashHTTPFraming.displayError(error.localizedDescription)
         }
     }
 
@@ -145,7 +145,7 @@ final class StashStore: ObservableObject {
         } catch {
             snapshot.restore()
             refreshAuthStatus()
-            alertMessage = error.localizedDescription
+            alertMessage = StashHTTPFraming.displayError(error.localizedDescription)
             return false
         }
     }
@@ -167,7 +167,7 @@ final class StashStore: ObservableObject {
         } catch {
             snapshot.restore()
             refreshAuthStatus()
-            alertMessage = error.localizedDescription
+            alertMessage = StashHTTPFraming.displayError(error.localizedDescription)
         }
     }
 
@@ -239,7 +239,7 @@ final class StashStore: ObservableObject {
             }
         } catch {
             StashDebugLog.shared.log(.warn, "auth", "could not read the API key: \(error.localizedDescription)")
-            alertMessage = error.localizedDescription
+            alertMessage = StashHTTPFraming.displayError(error.localizedDescription)
         }
     }
 
@@ -267,7 +267,7 @@ final class StashStore: ObservableObject {
         } catch {
             snapshot.restore()
             refreshAuthStatus()
-            alertMessage = error.localizedDescription
+            alertMessage = StashHTTPFraming.displayError(error.localizedDescription)
         }
     }
 
@@ -283,14 +283,14 @@ final class StashStore: ObservableObject {
         } catch {
             snapshot.restore()
             refreshAuthStatus()
-            alertMessage = error.localizedDescription
+            alertMessage = StashHTTPFraming.displayError(error.localizedDescription)
             return
         }
         do {
             try storeAPIKey(created, origin: .account)
         } catch {
             refreshAuthStatus()
-            alertMessage = error.localizedDescription
+            alertMessage = StashHTTPFraming.displayError(error.localizedDescription)
             return
         }
         do {
@@ -302,7 +302,7 @@ final class StashStore: ObservableObject {
             alertMessage = "API key saved in the Keychain. Requests now use it."
         } catch {
             refreshAuthStatus()
-            alertMessage = "The new API key is saved. A request with it did not succeed yet. \(error.localizedDescription)"
+            alertMessage = "The new API key is saved. A request with it did not succeed yet. \(StashHTTPFraming.displayError(error.localizedDescription))"
         }
     }
 
@@ -311,7 +311,7 @@ final class StashStore: ObservableObject {
             try await regenerateAPIKey()
             alertMessage = "The new API key is in the Keychain. Other clients still using the old key need this one."
         } catch {
-            alertMessage = StashHTTPFraming.redact(error.localizedDescription)
+            alertMessage = StashHTTPFraming.displayError(error.localizedDescription)
         }
     }
 
@@ -396,7 +396,7 @@ final class StashStore: ObservableObject {
         do {
             jobs = try await client.jobs()
         } catch {
-            if !polling { alertMessage = error.localizedDescription }
+            if !polling { alertMessage = StashHTTPFraming.displayError(error.localizedDescription) }
         }
     }
 
@@ -405,7 +405,7 @@ final class StashStore: ObservableObject {
             logs = try await client.logs()
         } catch {
             if reportError {
-                alertMessage = error.localizedDescription
+                alertMessage = StashHTTPFraming.displayError(error.localizedDescription)
             }
         }
     }
@@ -414,7 +414,7 @@ final class StashStore: ObservableObject {
         do {
             try await client.stopJob(id: id)
         } catch {
-            alertMessage = error.localizedDescription
+            alertMessage = StashHTTPFraming.displayError(error.localizedDescription)
         }
     }
 
@@ -422,7 +422,7 @@ final class StashStore: ObservableObject {
         do {
             try await client.stopAllJobs()
         } catch {
-            alertMessage = error.localizedDescription
+            alertMessage = StashHTTPFraming.displayError(error.localizedDescription)
         }
     }
 
@@ -451,7 +451,7 @@ final class StashStore: ObservableObject {
 
     private func confirmAPIKeyWorks() async throws -> (version: String, hash: String) {
         let info = try await client.version()
-        guard client.lastGraphQLUsedAPIKey else {
+        guard info.usedAPIKey else {
             throw StashAPIError.message("The server rejected the API key.")
         }
         StashDebugLog.shared.log(.debug, "auth", "a version request succeeded with the ApiKey header")

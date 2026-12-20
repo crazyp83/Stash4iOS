@@ -26,7 +26,7 @@ enum StashAPIError: LocalizedError {
         case .unauthorized:
             return "The server asked you to sign in."
         case .message(let message):
-            return message
+            return StashHTTPFraming.displayError(message)
         }
     }
 }
@@ -37,7 +37,8 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     var onJob: ((String, StashJob) -> Void)?
     var onLogs: (([StashLogLine]) -> Void)?
     var onSocket: ((String) -> Void)?
-    private(set) var lastGraphQLUsedAPIKey = false
+    private let lastGraphQLAuth = StashHTTPFraming.LockedFlag()
+    var lastGraphQLUsedAPIKey: Bool { lastGraphQLAuth.value }
 
     private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.default
@@ -82,15 +83,15 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         return url
     }
 
-    func version() async throws -> (version: String, hash: String) {
-        let data = try await graphql(query: StashGraphQL.versionQuery, variables: nil)
-        let node = data["version"] as? [String: Any]
+    func version() async throws -> (version: String, hash: String, usedAPIKey: Bool) {
+        let tracked = try await graphqlTracking(query: StashGraphQL.versionQuery, variables: nil)
+        let node = tracked.data["version"] as? [String: Any]
         let version = node?["version"] as? String ?? ""
         let hash = node?["hash"] as? String ?? ""
         if version.isEmpty && hash.isEmpty {
             throw StashAPIError.message("Stash didn't return a version.")
         }
-        return (version, hash)
+        return (version, hash, tracked.usedAPIKey)
     }
 
     func login(username: String, password: String) async throws {
@@ -157,7 +158,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     func readAPIKey() async throws -> String {
-        let (body, _) = try await raw(query: StashHTTPFraming.readAPIKeyQuery, variables: nil, label: "read API key")
+        let (body, _, _) = try await raw(query: StashHTTPFraming.readAPIKeyQuery, variables: nil, label: "read API key")
         switch StashHTTPFraming.configurationAPIKey(from: body) {
         case .success(let key):
             return key.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -184,7 +185,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     private func sendGenerateAPIKey() async throws -> String {
-        let (body, _) = try await raw(query: StashHTTPFraming.generateAPIKeyMutation, variables: nil, label: "generateAPIKey")
+        let (body, _, _) = try await raw(query: StashHTTPFraming.generateAPIKeyMutation, variables: nil, label: "generateAPIKey")
         switch StashHTTPFraming.generatedAPIKey(from: body) {
         case .success(let key):
             let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -727,7 +728,11 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
     }
 
     private func graphql(query: String, variables: [String: Any]?) async throws -> [String: Any] {
-        let (body, _) = try await raw(query: query, variables: variables, label: StashGraphQL.operationLabel(query))
+        try await graphqlTracking(query: query, variables: variables).data
+    }
+
+    private func graphqlTracking(query: String, variables: [String: Any]?) async throws -> (data: [String: Any], usedAPIKey: Bool) {
+        let (body, _, usedAPIKey) = try await raw(query: query, variables: variables, label: StashGraphQL.operationLabel(query))
         guard let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
             throw StashAPIError.message("Stash didn't return JSON.")
         }
@@ -735,18 +740,19 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         let data = json["data"] as? [String: Any]
         let useful = data?.contains { _, value in !(value is NSNull) } == true
         if let message, !useful {
-            if message.localizedCaseInsensitiveContains("unauthorized") {
+            let clean = StashHTTPFraming.displayError(message)
+            if message.localizedCaseInsensitiveContains("unauthorized") || clean.localizedCaseInsensitiveContains("unauthorized") {
                 throw StashAPIError.unauthorized
             }
-            throw StashAPIError.message(message)
+            throw StashAPIError.message(clean)
         }
         if let message {
-            StashDebugLog.shared.log(.error, "graphql", "\(StashGraphQL.operationLabel(query)) \(message)")
+            StashDebugLog.shared.log(.error, "graphql", "\(StashGraphQL.operationLabel(query)) \(StashHTTPFraming.displayError(message))")
         }
-        return data ?? [:]
+        return (data ?? [:], usedAPIKey)
     }
 
-    private func raw(query: String, variables: [String: Any]?, label: String, includeKey: Bool = true, allowFallback: Bool = true) async throws -> (Data, HTTPURLResponse) {
+    private func raw(query: String, variables: [String: Any]?, label: String, includeKey: Bool = true, allowFallback: Bool = true) async throws -> (Data, HTTPURLResponse, Bool) {
         let server = try server()
         var request = URLRequest(url: StashGraphQL.endpoint(server, suffix: "graphql"))
         request.httpMethod = "POST"
@@ -772,8 +778,8 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
                 throw StashAPIError.message(plainText(body) ?? "The server returned HTTP \(http.statusCode).")
             }
             if body.isEmpty { throw StashAPIError.message("The server returned an empty response.") }
-            lastGraphQLUsedAPIKey = sendKey
-            return (body, http)
+            lastGraphQLAuth.record(sendKey)
+            return (body, http, sendKey)
         } catch let error as StashAPIError {
             throw error
         } catch {

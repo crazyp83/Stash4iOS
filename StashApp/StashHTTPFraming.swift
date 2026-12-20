@@ -330,6 +330,76 @@ public enum StashHTTPFraming {
         return resumeDecision(resume: position, duration: duration).watched ? 0 : position
     }
 
+    /// Resume written when the player closes. Matches interval saves, including a cleared 0 near the end.
+    /// Returns `nil` when the playhead is still at the start, so a short open does not wipe an earlier resume.
+    public static func closeResumePoint(position: Double, duration: Double) -> Double? {
+        guard position.isFinite, position > 1 else { return nil }
+        return resumeSavePoint(position: position, duration: duration)
+    }
+
+    /// Picture in picture restore continues from the live playhead, not the offset playback started at.
+    public static func pipRestoreOffset(initialStart: Double, currentTime: Double?) -> Double {
+        if let currentTime, currentTime.isFinite, currentTime > 0 {
+            return currentTime
+        }
+        guard initialStart.isFinite, initialStart > 0 else { return 0 }
+        return initialStart
+    }
+
+    public struct DeviceUnlockDecision: Equatable {
+        public let unlocked: Bool
+        public let message: String?
+    }
+
+    /// Face ID / passcode unlock fails closed when the device cannot evaluate authentication.
+    public static func deviceUnlockDecision(canEvaluate: Bool, succeeded: Bool) -> DeviceUnlockDecision {
+        if !canEvaluate {
+            return DeviceUnlockDecision(unlocked: false, message: "Set a device passcode to unlock Stash4iOS.")
+        }
+        if succeeded {
+            return DeviceUnlockDecision(unlocked: true, message: nil)
+        }
+        return DeviceUnlockDecision(unlocked: false, message: "Unlock failed. Try again.")
+    }
+
+    /// Cover the library in the app switcher as soon as the scene is inactive or backgrounded.
+    public static func shouldCoverLibrary(faceIDLock: Bool, sceneIsActive: Bool, locked: Bool) -> Bool {
+        faceIDLock && (locked || !sceneIsActive)
+    }
+
+    /// Server and transport errors shown in alerts, the sign-in screen, and other UI.
+    public static func displayError(_ text: String) -> String {
+        let clean = redact(text).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? "The server returned an error." : clean
+    }
+
+    /// Crash text written to `crash-pending.txt`. Secrets are stripped before the file is created.
+    public static func crashRecord(_ text: String) -> String {
+        redact(text)
+    }
+
+    /// Shared boolean that concurrent GraphQL calls can update without a data race.
+    public final class LockedFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Bool
+
+        public init(_ value: Bool = false) {
+            stored = value
+        }
+
+        public func record(_ value: Bool) {
+            lock.lock()
+            stored = value
+            lock.unlock()
+        }
+
+        public var value: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return stored
+        }
+    }
+
     /// Error (rank 4) is always kept. Trace (rank 0) is kept only when forced.
     /// With debug logging off, debug and info are dropped and warnings stay.
     public static func recordsLog(levelRank: Int, debugEnabled: Bool, force: Bool) -> Bool {

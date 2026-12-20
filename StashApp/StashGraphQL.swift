@@ -63,8 +63,57 @@ public enum StashGraphQL {
         if raw.hasPrefix("//"), let scheme = server.scheme, let url = URL(string: scheme + ":" + raw) {
             return url
         }
-        return URL(string: raw, relativeTo: endpoint(server, suffix: ""))?.absoluteURL
-            ?? endpoint(server, suffix: raw.hasPrefix("/") ? String(raw.dropFirst()) : raw)
+        if raw.hasPrefix("/") {
+            return resolveRootRelative(raw, server: server)
+        }
+        return URL(string: raw, relativeTo: mediaDirectory(server))?.absoluteURL
+            ?? endpoint(server, suffix: raw)
+    }
+
+    /// Root-relative media keeps a path prefix on the saved server URL, without repeating it.
+    private static func resolveRootRelative(_ raw: String, server: URL) -> URL? {
+        let prefix = mediaPathPrefix(server)
+        let path: String
+        let query: String?
+        if let mark = raw.firstIndex(of: "?") {
+            path = String(raw[..<mark])
+            query = String(raw[raw.index(after: mark)...])
+        } else {
+            path = raw
+            query = nil
+        }
+        let resolvedPath: String
+        if prefix.isEmpty || path == prefix || path.hasPrefix(prefix + "/") {
+            resolvedPath = path
+        } else {
+            resolvedPath = prefix + path
+        }
+        var components = URLComponents()
+        components.scheme = server.scheme
+        components.host = server.host
+        components.port = server.port
+        components.percentEncodedPath = resolvedPath
+        if let query, !query.isEmpty {
+            components.percentEncodedQuery = query
+        }
+        return components.url
+    }
+
+    private static func mediaPathPrefix(_ server: URL) -> String {
+        let trimmed = server.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return trimmed.isEmpty ? "" : "/" + trimmed
+    }
+
+    private static func mediaDirectory(_ server: URL) -> URL {
+        var components = URLComponents()
+        components.scheme = server.scheme
+        components.host = server.host
+        components.port = server.port
+        var path = server.path
+        if path.isEmpty { path = "/" }
+        if !path.hasSuffix("/") { path += "/" }
+        components.percentEncodedPath = path
+        return components.url ?? server
     }
 
     public struct SceneQuery {

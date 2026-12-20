@@ -131,11 +131,28 @@ final class StashGraphQLTests: XCTestCase {
         let server = URL(string: "https://stash.example.com/stash")!
         XCTAssertEqual(
             StashGraphQL.resolveMedia("/scene/4/stream", server: server)?.absoluteString,
-            "https://stash.example.com/scene/4/stream"
+            "https://stash.example.com/stash/scene/4/stream"
+        )
+        XCTAssertEqual(
+            StashGraphQL.resolveMedia("/stash/scene/4/stream", server: server)?.absoluteString,
+            "https://stash.example.com/stash/scene/4/stream"
+        )
+        XCTAssertEqual(
+            StashGraphQL.resolveMedia("/scene/4/stream?resolution=LOW", server: server)?.absoluteString,
+            "https://stash.example.com/stash/scene/4/stream?resolution=LOW"
         )
         XCTAssertEqual(
             StashGraphQL.resolveMedia("https://cdn.example.com/a.jpg", server: server)?.absoluteString,
             "https://cdn.example.com/a.jpg"
+        )
+        let root = URL(string: "https://stash.example.com")!
+        XCTAssertEqual(
+            StashGraphQL.resolveMedia("/scene/4/stream", server: root)?.absoluteString,
+            "https://stash.example.com/scene/4/stream"
+        )
+        XCTAssertEqual(
+            StashGraphQL.resolveMedia("scene/4/screenshot", server: server)?.absoluteString,
+            "https://stash.example.com/stash/scene/4/screenshot"
         )
     }
 }

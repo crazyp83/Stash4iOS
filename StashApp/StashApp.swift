@@ -22,6 +22,7 @@ struct RootView: View {
     @EnvironmentObject private var store: StashStore
     @Environment(\.scenePhase) private var scenePhase
     @State private var locked = StashSettings.faceIDLock
+    @State private var lockMessage: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -70,8 +71,13 @@ struct RootView: View {
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
-            case .background:
-                store.appEnteredBackground()
+            case .inactive, .background:
+                if phase == .background {
+                    store.appEnteredBackground()
+                }
+                if StashSettings.faceIDLock {
+                    locked = true
+                }
             case .active:
                 store.appEnteredForeground()
                 if StashSettings.faceIDLock { locked = true; Task { await unlock() } }
@@ -80,9 +86,16 @@ struct RootView: View {
             }
         }
         .overlay {
-            if locked && StashSettings.faceIDLock {
+            if StashHTTPFraming.shouldCoverLibrary(faceIDLock: StashSettings.faceIDLock, sceneIsActive: scenePhase == .active, locked: locked) {
                 VStack(spacing: 12) {
                     Text("Stash4iOS is locked")
+                    if let lockMessage {
+                        Text(lockMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal)
+                    }
                     Button("Unlock") { Task { await unlock() } }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -136,12 +149,16 @@ struct RootView: View {
     private func unlock() async {
         let context = LAContext()
         var failure: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &failure) else {
-            locked = false
-            return
+        let canEvaluate = context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &failure)
+        let succeeded: Bool
+        if canEvaluate {
+            succeeded = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Stash4iOS")) ?? false
+        } else {
+            succeeded = false
         }
-        let ok = (try? await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Unlock Stash4iOS")) ?? false
-        if ok { locked = false }
+        let decision = StashHTTPFraming.deviceUnlockDecision(canEvaluate: canEvaluate, succeeded: succeeded)
+        locked = !decision.unlocked
+        lockMessage = decision.message
     }
 
     private var messagePresented: Binding<Bool> {
