@@ -455,7 +455,7 @@ final class StashStore: ObservableObject {
             throw StashAPIError.message("The server rejected the API key.")
         }
         StashDebugLog.shared.log(.debug, "auth", "a version request succeeded with the ApiKey header")
-        return info
+        return (info.version, info.hash)
     }
 
     private func storeAPIKey(_ key: String, origin: StashSettings.APIKeyOrigin) throws {
