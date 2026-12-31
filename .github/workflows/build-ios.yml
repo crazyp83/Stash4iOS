@@ -207,13 +207,19 @@ jobs:
         name: simulator-build
         path: ${{ runner.temp }}/simulator-build
 
+    - name: Runner image
+      id: image
+      run: |
+        echo "os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+        echo "version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
     - name: Restore Homebrew downloads
       uses: actions/cache@v4
       with:
         path: ~/Library/Caches/Homebrew
-        key: brew-downloads-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}
+        key: brew-downloads-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}
         restore-keys: |
-          brew-downloads-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-
+          brew-downloads-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.os }}-
 
     - name: Restore ffmpeg
       id: ffmpeg-cache
@@ -233,14 +239,48 @@ jobs:
           /opt/homebrew/Cellar/x264
           /opt/homebrew/Cellar/x265
           /opt/homebrew/opt/ffmpeg
+          /opt/homebrew/opt/dav1d
+          /opt/homebrew/opt/mpg123
+          /opt/homebrew/opt/lame
+          /opt/homebrew/opt/libvmaf
+          /opt/homebrew/opt/libvpx
+          /opt/homebrew/opt/opus
+          /opt/homebrew/opt/sdl3
+          /opt/homebrew/opt/sdl2-compat
+          /opt/homebrew/opt/svt-av1
+          /opt/homebrew/opt/x264
+          /opt/homebrew/opt/x265
           /opt/homebrew/bin/ffmpeg
           /opt/homebrew/bin/ffprobe
           /opt/homebrew/bin/ffplay
           /usr/local/Cellar/ffmpeg
+          /usr/local/Cellar/dav1d
+          /usr/local/Cellar/mpg123
+          /usr/local/Cellar/lame
+          /usr/local/Cellar/libvmaf
+          /usr/local/Cellar/libvpx
+          /usr/local/Cellar/opus
+          /usr/local/Cellar/sdl3
+          /usr/local/Cellar/sdl2-compat
+          /usr/local/Cellar/svt-av1
+          /usr/local/Cellar/x264
+          /usr/local/Cellar/x265
           /usr/local/opt/ffmpeg
+          /usr/local/opt/dav1d
+          /usr/local/opt/mpg123
+          /usr/local/opt/lame
+          /usr/local/opt/libvmaf
+          /usr/local/opt/libvpx
+          /usr/local/opt/opus
+          /usr/local/opt/sdl3
+          /usr/local/opt/sdl2-compat
+          /usr/local/opt/svt-av1
+          /usr/local/opt/x264
+          /usr/local/opt/x265
           /usr/local/bin/ffmpeg
           /usr/local/bin/ffprobe
-        key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-${{ hashFiles('scripts/ci-ensure-ffmpeg.sh') }}
+          /usr/local/bin/ffplay
+        key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('scripts/ci-ensure-ffmpeg.sh') }}
 
     - name: Restore Stash test server binary
       uses: actions/cache@v4
@@ -297,21 +337,26 @@ jobs:
       run: |
         set -euo pipefail
         mkdir -p artifacts
-        if [[ -d "$STASH_UI_ARTIFACTS" ]]; then
-          cp -R "$STASH_UI_ARTIFACTS" artifacts/screenshots || true
+        artifacts_dir="${STASH_UI_ARTIFACTS:-}"
+        if [[ -n "$artifacts_dir" && -d "$artifacts_dir" ]]; then
+          cp -R "$artifacts_dir" artifacts/screenshots || true
         fi
-        container="$(xcrun simctl get_app_container "${{ steps.simulator.outputs.udid }}" com.crazyp83.stash4ios data || true)"
-        if [[ -n "$container" && -d "$container/Library/Application Support/StashDebug" ]]; then
-          cp -R "$container/Library/Application Support/StashDebug" artifacts/StashDebug
-          if [[ -f artifacts/StashDebug/current.log ]]; then
-            gzip -c artifacts/StashDebug/current.log > artifacts/stash-debug.log.gz
-          fi
-          if [[ -f artifacts/StashDebug/self-test-report.txt ]]; then
-            cp artifacts/StashDebug/self-test-report.txt artifacts/self-test-report.txt
+        udid="${{ steps.simulator.outputs.udid }}"
+        if [[ -n "$udid" ]]; then
+          container="$(xcrun simctl get_app_container "$udid" com.crazyp83.stash4ios data 2>/dev/null || true)"
+          if [[ -n "$container" && -d "$container/Library/Application Support/StashDebug" ]]; then
+            cp -R "$container/Library/Application Support/StashDebug" artifacts/StashDebug
+            if [[ -f artifacts/StashDebug/current.log ]]; then
+              gzip -c artifacts/StashDebug/current.log > artifacts/stash-debug.log.gz
+            fi
+            if [[ -f artifacts/StashDebug/self-test-report.txt ]]; then
+              cp artifacts/StashDebug/self-test-report.txt artifacts/self-test-report.txt
+            fi
           fi
         fi
-        if [[ -d "$RUNNER_TEMP/StashUI.xcresult" ]]; then
-          cp -R "$RUNNER_TEMP/StashUI.xcresult" artifacts/StashUI.xcresult
+        runner_temp="${RUNNER_TEMP:-}"
+        if [[ -n "$runner_temp" && -d "$runner_temp/StashUI.xcresult" ]]; then
+          cp -R "$runner_temp/StashUI.xcresult" artifacts/StashUI.xcresult
         fi
 
     - name: Require a passing self-test report
@@ -341,7 +386,12 @@ jobs:
 
     - name: Stop disposable Stash
       if: always()
-      run: bash scripts/ci-stash-server.sh stop
+      run: |
+        if [[ -z "${STASH_UI_ROOT:-}" ]]; then
+          echo "disposable Stash was not started"
+          exit 0
+        fi
+        bash scripts/ci-stash-server.sh stop
 
   build:
     needs: [swift-tests, logic-tests, ui-tests]
