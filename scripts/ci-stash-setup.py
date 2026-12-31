@@ -86,7 +86,7 @@ def wait_for_scenes(server):
         if not busy and found["count"] >= 3:
             return found["scenes"]
         last = f"{found['count']} scenes, {len(busy)} jobs still running"
-        time.sleep(2)
+        time.sleep(0.5)
     fail(last)
 
 
