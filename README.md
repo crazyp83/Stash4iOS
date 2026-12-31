@@ -28,6 +28,10 @@ Debug logging is off on a new install. Settings has a switch to turn the detail 
 
 Debug has the log, with search and a level filter, a diagnostics page, and Run all tests. The self-test reads the live server. Write tests stay off unless you turn them on. Those only change one scene and then put it back, and they create a marker only to delete that same marker. They do not scan, clean, or generate. Share and Send to Developer export the log and the test report. The mail draft has no address filled in. API keys, passwords, and cookies are left out.
 
+## App Transport Security
+
+This app is a client for a self-hosted media and GraphQL library. You enter your own server address. That address may be plain HTTP on a LAN, a `.local` name, or a custom hostname. iOS cannot add App Transport Security exceptions at runtime, so the app keeps `NSAllowsArbitraryLoads` open. Use HTTPS where you can. The certificate switch in Settings is only for a certificate you expect on the saved host.
+
 ## Signing
 
 The bundle id is `com.crazyp83.stash4ios`.
