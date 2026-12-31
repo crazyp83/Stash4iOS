@@ -650,6 +650,9 @@ struct SceneDetailView: View {
                 }, onRollback: { previous, message in
                     scene = previous
                     error = message
+                }, onPartialSave: { message in
+                    await load()
+                    error = message
                 })
             }
         }
@@ -663,7 +666,7 @@ struct SceneDetailView: View {
                 fallback: target.fallback,
                 badge: target.badge,
                 resume: target.startAt,
-                duration: scene?.files?.compactMap(\.duration).first ?? 0
+                duration: scene.map { playDuration($0) } ?? 0
             )
         }
         .onChange(of: playURL) { _, target in
@@ -682,7 +685,7 @@ struct SceneDetailView: View {
     private func playbackSection(_ scene: StashScene) -> some View {
         let decision = StashHTTPFraming.resumeDecision(
             resume: scene.resumeTime ?? 0,
-            duration: scene.files?.compactMap(\.duration).first ?? 0
+            duration: playDuration(scene)
         )
         Section {
             RemoteImage(url: StashClient.shared.mediaURL(scene.paths?.screenshot))
@@ -850,13 +853,28 @@ struct SceneDetailView: View {
         return url
     }
 
+    private func playFiles(_ scene: StashScene) -> [StashHTTPFraming.FilePlayInfo] {
+        (scene.files ?? []).map {
+            StashHTTPFraming.FilePlayInfo(
+                format: $0.format ?? "",
+                videoCodec: $0.videoCodec ?? "",
+                audioCodec: $0.audioCodec ?? ""
+            )
+        }
+    }
+
     private func fileDecision(_ scene: StashScene) -> StashHTTPFraming.DirectPlayDecision {
-        let file = scene.files?.first
-        return StashHTTPFraming.directPlayDecision(
-            format: file?.format ?? "",
-            videoCodec: file?.videoCodec ?? "",
-            audioCodec: file?.audioCodec ?? ""
-        )
+        StashHTTPFraming.sceneDirectPlayDecision(files: playFiles(scene))
+    }
+
+    private func playDuration(_ scene: StashScene) -> Double {
+        let files = scene.files ?? []
+        if let index = StashHTTPFraming.preferredPlayFileIndex(files: playFiles(scene)),
+           files.indices.contains(index),
+           let duration = files[index].duration {
+            return duration
+        }
+        return files.compactMap(\.duration).first ?? 0
     }
 
     private func playbackChoice(_ scene: StashScene, forced: ForcedPlay?) -> PlayTarget? {
@@ -966,6 +984,7 @@ private struct SceneEditView: View {
     let onSaved: () async -> Void
     let onOptimistic: (StashScene) -> Void
     let onRollback: (StashScene, String) -> Void
+    let onPartialSave: (String) async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var title: String
     @State private var details: String
@@ -984,11 +1003,12 @@ private struct SceneEditView: View {
     @State private var saving = false
     @State private var confirmDelete = false
 
-    init(scene: StashScene, onSaved: @escaping () async -> Void, onOptimistic: @escaping (StashScene) -> Void, onRollback: @escaping (StashScene, String) -> Void) {
+    init(scene: StashScene, onSaved: @escaping () async -> Void, onOptimistic: @escaping (StashScene) -> Void, onRollback: @escaping (StashScene, String) -> Void, onPartialSave: @escaping (String) async -> Void) {
         self.scene = scene
         self.onSaved = onSaved
         self.onOptimistic = onOptimistic
         self.onRollback = onRollback
+        self.onPartialSave = onPartialSave
         _title = State(initialValue: scene.title ?? "")
         _details = State(initialValue: scene.details ?? "")
         _date = State(initialValue: scene.date ?? "")
@@ -1081,15 +1101,22 @@ private struct SceneEditView: View {
         updated.organized = organized
         updated.rating100 = rating > 0 ? Int(rating) : nil
         onOptimistic(updated)
-        dismiss()
+        var metadataSaved = false
         do {
             try await StashClient.shared.updateScene(id: scene.id, fields: fields)
+            metadataSaved = true
             if let seconds = Double(resume.trimmingCharacters(in: .whitespacesAndNewlines)) {
                 try await StashClient.shared.saveResume(id: scene.id, seconds: seconds)
             }
+            dismiss()
             await onSaved()
         } catch {
-            onRollback(scene, error.localizedDescription)
+            if StashHTTPFraming.sceneEditShouldRollback(metadataSaved: metadataSaved) {
+                onRollback(scene, error.localizedDescription)
+            } else {
+                dismiss()
+                await onPartialSave("The scene was saved, but the resume time was not. \(error.localizedDescription)")
+            }
         }
     }
 
@@ -1188,6 +1215,8 @@ private struct PlayerScreen: View {
     @State private var playbackBegan = Date()
     @State private var watcher: AnyCancellable?
     @State private var trackWatch: Task<Void, Never>?
+    @State private var handlingFailure = false
+    @State private var playbackError: String?
     @StateObject private var activity = PlaybackActivity()
 
     var body: some View {
@@ -1196,6 +1225,18 @@ private struct PlayerScreen: View {
             if let player {
                 PlayerLayer(player: player, sceneID: sceneID)
                     .ignoresSafeArea()
+            }
+            if let playbackError {
+                VStack(spacing: 12) {
+                    Text(playbackError)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white)
+                    Button("Retry") { retryPlayback() }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("retryPlayback")
+                }
+                .padding()
+                .accessibilityIdentifier("playbackError")
             }
         }
         .overlay(alignment: .top) {
@@ -1228,6 +1269,8 @@ private struct PlayerScreen: View {
     private func start(_ target: URL, includeKey: Bool, seek: Double?) {
         if includeKey, player != nil, activeURL == target { return }
         try? StashPlayback.prepareSession()
+        playbackError = nil
+        handlingFailure = false
         activeURL = target
         let item = StashClient.shared.playerItem(for: target, includeKey: includeKey)
         item.preferredForwardBufferDuration = (seek ?? 0) > 1 ? 2 : 8
@@ -1247,14 +1290,7 @@ private struct PlayerScreen: View {
                     if let error = created.currentItem?.error {
                         StashDebugLog.shared.log(.error, "player", error.localizedDescription)
                     }
-                    if includeKey, !droppedKey, StashSettings.usesAPIKey, StashSettings.hasSessionCookie {
-                        droppedKey = true
-                        StashDebugLog.shared.log(.debug, "auth", "playback rejected the API key; retrying with the session cookie")
-                        let seconds = created.currentTime().seconds
-                        start(target, includeKey: false, seek: seconds.isFinite && seconds > 1 ? seconds : seek)
-                        return
-                    }
-                    switchToHLS(from: created, fallbackSeek: seek)
+                    Task { await handlePlaybackFailure(from: created, target: target, includeKey: includeKey, seek: seek) }
                     return
                 }
                 if status == .paused {
@@ -1272,7 +1308,7 @@ private struct PlayerScreen: View {
                     }
                 }
             }
-        armTrackWatch(created, includeKey: includeKey, seek: seek)
+        armTrackWatch(created, seek: seek)
         if let seek, seek > 1 {
             let time = CMTime(seconds: seek, preferredTimescale: 600)
             let tolerance = CMTime(seconds: 1, preferredTimescale: 600)
@@ -1284,24 +1320,86 @@ private struct PlayerScreen: View {
         }
     }
 
-    private func armTrackWatch(_ created: AVPlayer, includeKey: Bool, seek: Double?) {
+    private func handlePlaybackFailure(from created: AVPlayer, target: URL, includeKey: Bool, seek: Double?) async {
+        guard !handlingFailure, playbackError == nil else { return }
+        handlingFailure = true
+        if includeKey, !droppedKey, StashSettings.usesAPIKey {
+            let status = try? await StashClient.shared.streamAuthStatus(target, includeKey: true)
+            let rejected = status.map(StashHTTPFraming.httpStatusLooksUnauthorized)
+                ?? StashHTTPFraming.failureLooksUnauthorized(created.currentItem?.error?.localizedDescription ?? "")
+            if rejected, StashSettings.hasSessionCookie {
+                droppedKey = true
+                StashDebugLog.shared.log(.debug, "auth", "playback rejected the API key; retrying with the session cookie")
+                let seconds = created.currentTime().seconds
+                handlingFailure = false
+                start(target, includeKey: false, seek: seconds.isFinite && seconds > 1 ? seconds : seek)
+                return
+            }
+        }
+        if fallback != nil, !fellBack {
+            handlingFailure = false
+            switchToHLS(from: created, fallbackSeek: seek)
+            return
+        }
+        playbackError = "Playback failed. Try again."
+        StashDebugLog.shared.log(.error, "player", "playback failed with no HLS fallback scene \(sceneID)")
+    }
+
+    private func armTrackWatch(_ created: AVPlayer, seek: Double?) {
         trackWatch?.cancel()
-        guard fallback != nil, !fellBack else { return }
+        guard !fellBack else { return }
         trackWatch = Task {
-            try? await Task.sleep(nanoseconds: 4_000_000_000)
-            guard !Task.isCancelled, !fellBack else { return }
-            let tracks = try? await created.currentItem?.asset.loadTracks(withMediaType: .video)
-            let playable = (tracks ?? []).contains { $0.isPlayable }
-            await MainActor.run {
-                guard !fellBack, created.timeControlStatus != .playing, !playable else { return }
-                StashDebugLog.shared.log(.debug, "player", "no playable tracks")
-                switchToHLS(from: created, fallbackSeek: seek)
+            let began = Date()
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, !fellBack else { return }
+                let itemReady = created.currentItem?.status == .readyToPlay
+                let tracks = itemReady ? try? await created.currentItem?.asset.loadTracks(withMediaType: .video) : nil
+                let loaded = itemReady && tracks != nil
+                var playable = false
+                for track in tracks ?? [] {
+                    if (try? await track.load(.isPlayable)) == true {
+                        playable = true
+                        break
+                    }
+                }
+                let action = StashHTTPFraming.trackWatchAction(
+                    elapsed: Date().timeIntervalSince(began),
+                    playing: created.timeControlStatus == .playing,
+                    itemFailed: created.currentItem?.status == .failed,
+                    tracksLoaded: loaded,
+                    hasPlayableVideo: playable,
+                    hasHLSFallback: fallback != nil
+                )
+                switch action {
+                case .keepWatching:
+                    continue
+                case .stop:
+                    return
+                case .fallbackToHLS:
+                    await MainActor.run {
+                        StashDebugLog.shared.log(.debug, "player", "no playable tracks")
+                        switchToHLS(from: created, fallbackSeek: seek)
+                    }
+                    return
+                case .showRecovery:
+                    await MainActor.run {
+                        playbackError = "Playback failed. Try again."
+                        StashDebugLog.shared.log(.error, "player", "direct playback did not start and no HLS URL is available scene \(sceneID)")
+                    }
+                    return
+                }
             }
         }
     }
 
     private func switchToHLS(from created: AVPlayer, fallbackSeek: Double?) {
-        guard !fellBack, let fallback, activeURL != fallback else { return }
+        guard !fellBack, let fallback, activeURL != fallback else {
+            if fallback == nil {
+                playbackError = "Playback failed. Try again."
+            }
+            return
+        }
         fellBack = true
         trackWatch?.cancel()
         let seconds = created.currentTime().seconds
@@ -1310,6 +1408,18 @@ private struct PlayerScreen: View {
         StashDebugLog.shared.log(.debug, "player", "direct playback failed; switching to HLS at \(position ?? 0)s")
         counted = false
         start(fallback, includeKey: !droppedKey, seek: position)
+    }
+
+    private func retryPlayback() {
+        playbackError = nil
+        handlingFailure = false
+        fellBack = false
+        droppedKey = false
+        counted = false
+        activeBadge = badge
+        player = nil
+        activeURL = nil
+        start(url, includeKey: true, seek: resume)
     }
 
     private func stop() {
@@ -1422,9 +1532,17 @@ private struct PlayerLayer: UIViewControllerRepresentable {
             self.sceneID = sceneID
         }
 
+        func playerViewControllerWillStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
+            let sceneID = sceneID
+            MainActor.assumeIsolated {
+                StashPlayback.shared.pictureInPictureActive = true
+                StashDebugLog.shared.log(.debug, "player", "picture in picture starting scene \(sceneID)")
+            }
+        }
+
         func playerViewControllerDidStartPictureInPicture(_ playerViewController: AVPlayerViewController) {
             let sceneID = sceneID
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 StashPlayback.shared.pictureInPictureActive = true
                 StashDebugLog.shared.log(.debug, "player", "picture in picture start scene \(sceneID)")
             }
@@ -1432,7 +1550,7 @@ private struct PlayerLayer: UIViewControllerRepresentable {
 
         func playerViewControllerDidStopPictureInPicture(_ playerViewController: AVPlayerViewController) {
             let sceneID = sceneID
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 StashPlayback.shared.pictureInPictureActive = false
                 StashDebugLog.shared.log(.debug, "player", "picture in picture stop scene \(sceneID)")
                 StashPlayback.shared.flushResume?()
@@ -1454,7 +1572,7 @@ private struct PlayerLayer: UIViewControllerRepresentable {
         func playerViewController(_ playerViewController: AVPlayerViewController, failedToStartPictureInPictureWithError error: Error) {
             let sceneID = sceneID
             let message = error.localizedDescription
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 StashPlayback.shared.pictureInPictureActive = false
                 StashDebugLog.shared.log(.debug, "player", "picture in picture failed scene \(sceneID) \(message)")
             }
@@ -1549,7 +1667,7 @@ private struct ResumeBar: View {
     let scene: StashScene
 
     var body: some View {
-        let duration = scene.files?.compactMap(\.duration).first ?? 0
+        let duration = resumeDuration(scene)
         let decision = StashHTTPFraming.resumeDecision(resume: scene.resumeTime ?? 0, duration: duration)
         if decision.showsResume, duration > 0 {
             GeometryReader { geo in
@@ -1562,6 +1680,19 @@ private struct ResumeBar: View {
             }
             .frame(height: 3)
         }
+    }
+
+    private func resumeDuration(_ scene: StashScene) -> Double {
+        let files = (scene.files ?? []).map {
+            StashHTTPFraming.FilePlayInfo(format: $0.format ?? "", videoCodec: $0.videoCodec ?? "", audioCodec: $0.audioCodec ?? "")
+        }
+        if let index = StashHTTPFraming.preferredPlayFileIndex(files: files),
+           let sceneFiles = scene.files,
+           sceneFiles.indices.contains(index),
+           let value = sceneFiles[index].duration {
+            return value
+        }
+        return scene.files?.compactMap(\.duration).first ?? 0
     }
 }
 

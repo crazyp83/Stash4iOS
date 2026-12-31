@@ -18,7 +18,8 @@ final class StashFlowUITests: XCTestCase {
         }
 
         let app = XCUIApplication()
-        app.launchArguments = ["--ui-testing", "-stashServer", server, "-stashUser", username, "-stashPassword", password]
+        app.launchArguments = ["--ui-testing", "-stashServer", server, "-stashUser", username]
+        app.launchEnvironment["STASH_UI_PASSWORD"] = password
         app.launch()
 
         let serverField = element("serverAddress", in: app)

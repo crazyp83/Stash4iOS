@@ -53,6 +53,11 @@ final class StashHTTPFramingTests: XCTestCase {
         let query = StashHTTPFraming.redact("https://stash.example.com/x?apikey=abc123&y=1")
         XCTAssertFalse(query.contains("abc123"))
         XCTAssertTrue(query.contains("apikey=[redacted]"))
+        let underscored = StashHTTPFraming.redact("login failed api_key=plain-secret api-key: dashed-secret")
+        XCTAssertFalse(underscored.contains("plain-secret"))
+        XCTAssertFalse(underscored.contains("dashed-secret"))
+        XCTAssertTrue(underscored.contains("api_key=[redacted]"))
+        XCTAssertTrue(underscored.contains("api-key: [redacted]"))
     }
 
     func testRedactsPasswordsTokensAndVariableJSON() {
@@ -213,6 +218,64 @@ final class StashHTTPFramingTests: XCTestCase {
         ]
         XCTAssertEqual(StashHTTPFraming.directStreamURL(streams), "/scene/1/stream")
         XCTAssertEqual(StashHTTPFraming.hlsStreamURL(streams), "/scene/1/stream.m3u8?resolution=ORIGINAL")
+    }
+
+    func testScenePlayDecisionLooksPastTheFirstFile() {
+        let files = [
+            StashHTTPFraming.FilePlayInfo(format: "matroska,webm", videoCodec: "h264", audioCodec: "aac"),
+            StashHTTPFraming.FilePlayInfo(format: "mp4", videoCodec: "h264", audioCodec: "aac")
+        ]
+        let decision = StashHTTPFraming.sceneDirectPlayDecision(files: files)
+        XCTAssertTrue(decision.playDirect)
+        XCTAssertEqual(StashHTTPFraming.preferredPlayFileIndex(files: files), 1)
+        let hlsOnly = [
+            StashHTTPFraming.FilePlayInfo(format: "matroska,webm", videoCodec: "vp9", audioCodec: "opus")
+        ]
+        XCTAssertFalse(StashHTTPFraming.sceneDirectPlayDecision(files: hlsOnly).playDirect)
+    }
+
+    func testAuthFallbackIgnoresTimeoutsAndDrops() {
+        XCTAssertTrue(StashHTTPFraming.httpStatusLooksUnauthorized(401))
+        XCTAssertTrue(StashHTTPFraming.failureLooksUnauthorized("HTTP 401"))
+        XCTAssertTrue(StashHTTPFraming.failureLooksUnauthorized("unauthorized"))
+        XCTAssertFalse(StashHTTPFraming.failureLooksUnauthorized("timed out waiting for connection_ack"))
+        XCTAssertFalse(StashHTTPFraming.failureLooksUnauthorized("The network connection was lost."))
+        XCTAssertFalse(StashHTTPFraming.failureLooksUnauthorized("Message too long"))
+        XCTAssertEqual(StashHTTPFraming.statusMentioned(in: "server returned HTTP 403"), 403)
+        XCTAssertNil(StashHTTPFraming.statusMentioned(in: "scene 401 finished"))
+    }
+
+    func testTrackWatchWaitsForASlowDirectStart() {
+        XCTAssertEqual(
+            StashHTTPFraming.trackWatchAction(elapsed: 4, playing: false, itemFailed: false, tracksLoaded: false, hasPlayableVideo: false, hasHLSFallback: true),
+            .keepWatching
+        )
+        XCTAssertEqual(
+            StashHTTPFraming.trackWatchAction(elapsed: 5, playing: false, itemFailed: false, tracksLoaded: true, hasPlayableVideo: true, hasHLSFallback: true),
+            .keepWatching
+        )
+        XCTAssertEqual(
+            StashHTTPFraming.trackWatchAction(elapsed: 5, playing: false, itemFailed: false, tracksLoaded: true, hasPlayableVideo: false, hasHLSFallback: true),
+            .fallbackToHLS
+        )
+        XCTAssertEqual(
+            StashHTTPFraming.trackWatchAction(elapsed: 5, playing: false, itemFailed: false, tracksLoaded: true, hasPlayableVideo: false, hasHLSFallback: false),
+            .showRecovery
+        )
+        XCTAssertEqual(
+            StashHTTPFraming.trackWatchAction(elapsed: 16, playing: false, itemFailed: false, tracksLoaded: false, hasPlayableVideo: false, hasHLSFallback: false),
+            .showRecovery
+        )
+        XCTAssertEqual(
+            StashHTTPFraming.trackWatchAction(elapsed: 2, playing: true, itemFailed: false, tracksLoaded: true, hasPlayableVideo: true, hasHLSFallback: true),
+            .stop
+        )
+        XCTAssertGreaterThan(StashHTTPFraming.trackWatchGiveUpSeconds, 4)
+    }
+
+    func testSceneEditRollbackOnlyWhenMetadataWasNotSaved() {
+        XCTAssertTrue(StashHTTPFraming.sceneEditShouldRollback(metadataSaved: false))
+        XCTAssertFalse(StashHTTPFraming.sceneEditShouldRollback(metadataSaved: true))
     }
 
     func testLogCapKeepsTheNewestBytes() {

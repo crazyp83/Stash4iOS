@@ -176,7 +176,7 @@ public enum StashHTTPFraming {
     public static func redact(_ text: String) -> String {
         var result = text
         let patterns = [
-            #"(?i)(apikey\s*[:=]\s*)("[^"]*"|\S+)"#,
+            #"(?i)(api[_-]?key\s*[:=]\s*)("[^"]*"|\S+)"#,
             #"(?i)((?:set-)?cookie\s*[:=]\s*)("[^"]*"|[^\r\n]+)"#,
             #"(?i)(authorization\s*[:=]\s*)("[^"]*"|\S+)"#,
             #"(?i)(password\s*[:=]\s*)("[^"]*"|\S+)"#,
@@ -434,6 +434,116 @@ public enum StashHTTPFraming {
             return DirectPlayDecision(playDirect: false, reason: "hls video \(video.isEmpty ? "unknown" : video)")
         }
         return DirectPlayDecision(playDirect: false, reason: "hls audio \(audio)")
+    }
+
+    public struct FilePlayInfo: Equatable {
+        public let format: String
+        public let videoCodec: String
+        public let audioCodec: String
+
+        public init(format: String, videoCodec: String, audioCodec: String) {
+            self.format = format
+            self.videoCodec = videoCodec
+            self.audioCodec = audioCodec
+        }
+    }
+
+    /// A scene can have more than one file. Direct play is used when any file is iOS-playable.
+    public static func sceneDirectPlayDecision(files: [FilePlayInfo]) -> DirectPlayDecision {
+        guard !files.isEmpty else {
+            return DirectPlayDecision(playDirect: true, reason: "direct no file metadata")
+        }
+        let decisions = files.map {
+            directPlayDecision(format: $0.format, videoCodec: $0.videoCodec, audioCodec: $0.audioCodec)
+        }
+        if let playable = decisions.first(where: \.playDirect) {
+            return playable
+        }
+        return decisions[0]
+    }
+
+    /// Index of the file used for the play decision. Prefers the first iOS-playable file.
+    public static func preferredPlayFileIndex(files: [FilePlayInfo]) -> Int? {
+        guard !files.isEmpty else { return nil }
+        if let index = files.firstIndex(where: {
+            directPlayDecision(format: $0.format, videoCodec: $0.videoCodec, audioCodec: $0.audioCodec).playDirect
+        }) {
+            return index
+        }
+        return 0
+    }
+
+    public static func httpStatusLooksUnauthorized(_ status: Int) -> Bool {
+        status == 401 || status == 403
+    }
+
+    /// Pulls an HTTP status out of a transport error when the system included one.
+    public static func httpStatus(from error: Error) -> Int? {
+        let ns = error as NSError
+        if let status = ns.userInfo["HTTPStatus"] as? Int { return status }
+        if let status = ns.userInfo["statusCode"] as? Int { return status }
+        return statusMentioned(in: ns.localizedDescription)
+    }
+
+    public static func statusMentioned(in text: String) -> Int? {
+        let pattern = #"(?i)(?:http(?:\s+status)?|status(?:\s+code)?)\s*[:=]?\s*(401|403)\b"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = regex.firstMatch(in: text, options: [], range: range) else { return nil }
+        for index in 1..<match.numberOfRanges {
+            guard let capture = Range(match.range(at: index), in: text), !capture.isEmpty else { continue }
+            if let status = Int(text[capture]) { return status }
+        }
+        return nil
+    }
+
+    /// True only when the failure text or status points at a rejected key or login, not a timeout or drop.
+    public static func failureLooksUnauthorized(_ reason: String, status: Int? = nil) -> Bool {
+        if let status, httpStatusLooksUnauthorized(status) { return true }
+        if let mentioned = statusMentioned(in: reason), httpStatusLooksUnauthorized(mentioned) { return true }
+        let folded = reason.lowercased()
+        return folded.contains("unauthorized") || folded.contains("forbidden")
+    }
+
+    public static func socketFailureReason(_ error: Error) -> String {
+        var text = error.localizedDescription
+        if let status = httpStatus(from: error), !text.contains(String(status)) {
+            text += " HTTP \(status)"
+        }
+        return text
+    }
+
+    /// Slow starts stay on the current URL. Give up only after tracks are known unplayable, or after a longer wait.
+    public static let trackWatchGiveUpSeconds: TimeInterval = 16
+
+    public enum TrackWatchAction: Equatable {
+        case keepWatching
+        case fallbackToHLS
+        case showRecovery
+        case stop
+    }
+
+    public static func trackWatchAction(
+        elapsed: TimeInterval,
+        playing: Bool,
+        itemFailed: Bool,
+        tracksLoaded: Bool,
+        hasPlayableVideo: Bool,
+        hasHLSFallback: Bool
+    ) -> TrackWatchAction {
+        if playing || itemFailed { return .stop }
+        if tracksLoaded && !hasPlayableVideo {
+            return hasHLSFallback ? .fallbackToHLS : .showRecovery
+        }
+        if elapsed >= trackWatchGiveUpSeconds && !hasPlayableVideo {
+            return hasHLSFallback ? .fallbackToHLS : .showRecovery
+        }
+        return .keepWatching
+    }
+
+    /// Metadata rollback is only for a rejected scene update. A later resume failure keeps the saved metadata.
+    public static func sceneEditShouldRollback(metadataSaved: Bool) -> Bool {
+        !metadataSaved
     }
 
     public struct NamedStream: Equatable {
