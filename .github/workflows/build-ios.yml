@@ -14,6 +14,11 @@ on:
 permissions:
   contents: write
 
+# Cancel superseded PR and feature-branch runs. Never cancel main.
+concurrency:
+  group: build-ios-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   swift-tests:
     runs-on: macos-latest
@@ -28,17 +33,21 @@ jobs:
       id: xcode
       run: echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
 
-    - name: Restore package and module caches
+    - name: Restore Swift package caches
       uses: actions/cache@v4
       with:
         path: |
           ~/Library/Caches/org.swift.swiftpm
-          ~/Library/Caches/Homebrew
           ~/spm-source
-          ~/dd-stash/ModuleCache.noindex
-        key: modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+        key: spm-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
         restore-keys: |
-          modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+          spm-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-
+
+    - name: Restore SwiftPM build directory
+      uses: actions/cache@v4
+      with:
+        path: .build
+        key: swift-build-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'StashApp/StashHTTPFraming.swift', 'StashApp/StashGraphQL.swift', 'Tests/**') }}
 
     - name: Test response framing
       run: swift test
@@ -48,6 +57,9 @@ jobs:
     timeout-minutes: 45
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_ANALYTICS: 1
 
     steps:
     - uses: actions/checkout@v4
@@ -56,22 +68,34 @@ jobs:
       id: xcode
       run: echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
 
-    - name: Restore package and module caches
+    - name: Restore Swift package and module caches
       uses: actions/cache@v4
       with:
         path: |
           ~/Library/Caches/org.swift.swiftpm
-          ~/Library/Caches/Homebrew
           ~/spm-source
           ~/dd-stash/ModuleCache.noindex
-        key: modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+        key: modules-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
         restore-keys: |
-          modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+          modules-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-
+
+    - name: Restore XcodeGen
+      id: xcodegen-cache
+      uses: actions/cache@v4
+      with:
+        path: |
+          /opt/homebrew/Cellar/xcodegen
+          /opt/homebrew/opt/xcodegen
+          /opt/homebrew/bin/xcodegen
+          /usr/local/Cellar/xcodegen
+          /usr/local/opt/xcodegen
+          /usr/local/bin/xcodegen
+        key: xcodegen-bin-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}
 
     - name: Install XcodeGen
       id: xcodegen
       run: |
-        brew install xcodegen
+        bash scripts/ci-ensure-xcodegen.sh
         echo "version=$(xcodegen --version | tr -cs 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
 
     - name: Restore generated Xcode project
@@ -79,17 +103,22 @@ jobs:
       uses: actions/cache@v4
       with:
         path: StashApp.xcodeproj
-        key: xcodegen-${{ steps.xcodegen.outputs.version }}-${{ hashFiles('project.yml') }}
+        key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcodegen.outputs.version }}-${{ hashFiles('project.yml', 'Package.resolved') }}
 
     - name: Generate Xcode project
       if: steps.xcodeproj.outputs.cache-hit != 'true'
       run: xcodegen generate
 
+    - name: Pin resolved Swift packages
+      run: |
+        mkdir -p StashApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+        cp Package.resolved StashApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
     - name: Restore simulator build intermediates
       uses: actions/cache@v4
       with:
         path: ~/dd-stash/Build
-        key: intermediates-simulator-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('project.yml', 'Package.swift', 'Package.resolved', 'StashApp/**', 'LogicTests/**', 'UITests/**', 'Tests/**') }}
+        key: intermediates-simulator-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ steps.xcodegen.outputs.version }}-${{ hashFiles('project.yml', 'Package.swift', 'Package.resolved', 'StashApp/**', 'LogicTests/**', 'UITests/**', 'Tests/**') }}
 
     - name: Build for simulator testing
       run: |
@@ -125,37 +154,20 @@ jobs:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
     steps:
+    - uses: actions/checkout@v4
+
+    - name: Boot an iPhone simulator
+      id: simulator
+      run: bash scripts/ci-boot-simulator.sh start
+
     - name: Download simulator build
       uses: actions/download-artifact@v4
       with:
         name: simulator-build
         path: ${{ runner.temp }}/simulator-build
 
-    - name: Boot an iPhone simulator
-      id: simulator
-      run: |
-        set -euo pipefail
-        udid="$(xcrun simctl list devices available -j | python3 -c '
-        import json, sys
-        data = json.load(sys.stdin)
-        chosen = None
-        for runtime, devices in data.get("devices", {}).items():
-            if "iOS" not in runtime:
-                continue
-            for device in devices:
-                if device.get("isAvailable") and str(device.get("name", "")).startswith("iPhone"):
-                    chosen = device["udid"]
-                    print(device["name"], runtime, file=sys.stderr)
-                    break
-            if chosen:
-                break
-        if not chosen:
-            raise SystemExit("no iPhone simulator is available")
-        print(chosen)
-        ')"
-        echo "udid=$udid" >> "$GITHUB_OUTPUT"
-        xcrun simctl boot "$udid" || true
-        xcrun simctl bootstatus "$udid" -b
+    - name: Wait for the simulator to finish booting
+      run: bash scripts/ci-boot-simulator.sh wait "${{ steps.simulator.outputs.udid }}"
 
     - name: Run logic tests
       run: |
@@ -178,9 +190,16 @@ jobs:
     timeout-minutes: 45
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_ANALYTICS: 1
 
     steps:
     - uses: actions/checkout@v4
+
+    - name: Boot an iPhone simulator
+      id: simulator
+      run: bash scripts/ci-boot-simulator.sh start
 
     - name: Download simulator build
       uses: actions/download-artifact@v4
@@ -188,41 +207,89 @@ jobs:
         name: simulator-build
         path: ${{ runner.temp }}/simulator-build
 
-    - name: Restore Homebrew downloads and the Stash binary
+    - name: Runner image
+      id: image
+      run: |
+        echo "os=${ImageOS:-unknown}" >> "$GITHUB_OUTPUT"
+        echo "version=${ImageVersion:-unknown}" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Homebrew downloads
+      uses: actions/cache@v4
+      with:
+        path: ~/Library/Caches/Homebrew
+        key: brew-downloads-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}
+        restore-keys: |
+          brew-downloads-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.os }}-
+
+    - name: Restore ffmpeg
+      id: ffmpeg-cache
       uses: actions/cache@v4
       with:
         path: |
-          ~/Library/Caches/Homebrew
-          ~/stash-bin-cache
-        key: ios-test-${{ runner.os }}-stash-v0.32.0
+          /opt/homebrew/Cellar/ffmpeg
+          /opt/homebrew/Cellar/dav1d
+          /opt/homebrew/Cellar/mpg123
+          /opt/homebrew/Cellar/lame
+          /opt/homebrew/Cellar/libvmaf
+          /opt/homebrew/Cellar/libvpx
+          /opt/homebrew/Cellar/opus
+          /opt/homebrew/Cellar/sdl3
+          /opt/homebrew/Cellar/sdl2-compat
+          /opt/homebrew/Cellar/svt-av1
+          /opt/homebrew/Cellar/x264
+          /opt/homebrew/Cellar/x265
+          /opt/homebrew/opt/ffmpeg
+          /opt/homebrew/opt/dav1d
+          /opt/homebrew/opt/mpg123
+          /opt/homebrew/opt/lame
+          /opt/homebrew/opt/libvmaf
+          /opt/homebrew/opt/libvpx
+          /opt/homebrew/opt/opus
+          /opt/homebrew/opt/sdl3
+          /opt/homebrew/opt/sdl2-compat
+          /opt/homebrew/opt/svt-av1
+          /opt/homebrew/opt/x264
+          /opt/homebrew/opt/x265
+          /opt/homebrew/bin/ffmpeg
+          /opt/homebrew/bin/ffprobe
+          /opt/homebrew/bin/ffplay
+          /usr/local/Cellar/ffmpeg
+          /usr/local/Cellar/dav1d
+          /usr/local/Cellar/mpg123
+          /usr/local/Cellar/lame
+          /usr/local/Cellar/libvmaf
+          /usr/local/Cellar/libvpx
+          /usr/local/Cellar/opus
+          /usr/local/Cellar/sdl3
+          /usr/local/Cellar/sdl2-compat
+          /usr/local/Cellar/svt-av1
+          /usr/local/Cellar/x264
+          /usr/local/Cellar/x265
+          /usr/local/opt/ffmpeg
+          /usr/local/opt/dav1d
+          /usr/local/opt/mpg123
+          /usr/local/opt/lame
+          /usr/local/opt/libvmaf
+          /usr/local/opt/libvpx
+          /usr/local/opt/opus
+          /usr/local/opt/sdl3
+          /usr/local/opt/sdl2-compat
+          /usr/local/opt/svt-av1
+          /usr/local/opt/x264
+          /usr/local/opt/x265
+          /usr/local/bin/ffmpeg
+          /usr/local/bin/ffprobe
+          /usr/local/bin/ffplay
+        key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('scripts/ci-ensure-ffmpeg.sh') }}
 
-    - name: Boot an iPhone simulator
-      id: simulator
-      run: |
-        set -euo pipefail
-        udid="$(xcrun simctl list devices available -j | python3 -c '
-        import json, sys
-        data = json.load(sys.stdin)
-        chosen = None
-        for runtime, devices in data.get("devices", {}).items():
-            if "iOS" not in runtime:
-                continue
-            for device in devices:
-                if device.get("isAvailable") and str(device.get("name", "")).startswith("iPhone"):
-                    chosen = device["udid"]
-                    print(device["name"], runtime, file=sys.stderr)
-                    break
-            if chosen:
-                break
-        if not chosen:
-            raise SystemExit("no iPhone simulator is available")
-        print(chosen)
-        ')"
-        echo "udid=$udid" >> "$GITHUB_OUTPUT"
-        xcrun simctl boot "$udid" || true
+    - name: Restore Stash test server binary
+      uses: actions/cache@v4
+      with:
+        path: ~/stash-bin-cache
+        key: stash-bin-${{ runner.os }}-${{ runner.arch }}-v0.32.0-macos-e9cbaf47f4b4139f747cad02f1c9415b9f90fd8ec26e7f46286ce6d55cb6bb6a-linux-3cdcedb72142eeade868074e21090c02e97565402725f172b616d1894b3df04f-${{ hashFiles('scripts/ci-stash-server.sh') }}
 
     - name: Install ffmpeg
-      run: brew install ffmpeg
+      run: bash scripts/ci-ensure-ffmpeg.sh
 
     - name: Create disposable credentials
       run: |
@@ -242,9 +309,7 @@ jobs:
       run: bash scripts/ci-stash-server.sh start
 
     - name: Wait for the simulator to finish booting
-      run: |
-        set -euo pipefail
-        xcrun simctl bootstatus "${{ steps.simulator.outputs.udid }}" -b
+      run: bash scripts/ci-boot-simulator.sh wait "${{ steps.simulator.outputs.udid }}"
 
     - name: Run UI tests
       run: |
@@ -272,21 +337,26 @@ jobs:
       run: |
         set -euo pipefail
         mkdir -p artifacts
-        if [[ -d "$STASH_UI_ARTIFACTS" ]]; then
-          cp -R "$STASH_UI_ARTIFACTS" artifacts/screenshots || true
+        artifacts_dir="${STASH_UI_ARTIFACTS:-}"
+        if [[ -n "$artifacts_dir" && -d "$artifacts_dir" ]]; then
+          cp -R "$artifacts_dir" artifacts/screenshots || true
         fi
-        container="$(xcrun simctl get_app_container "${{ steps.simulator.outputs.udid }}" com.crazyp83.stash4ios data || true)"
-        if [[ -n "$container" && -d "$container/Library/Application Support/StashDebug" ]]; then
-          cp -R "$container/Library/Application Support/StashDebug" artifacts/StashDebug
-          if [[ -f artifacts/StashDebug/current.log ]]; then
-            gzip -c artifacts/StashDebug/current.log > artifacts/stash-debug.log.gz
-          fi
-          if [[ -f artifacts/StashDebug/self-test-report.txt ]]; then
-            cp artifacts/StashDebug/self-test-report.txt artifacts/self-test-report.txt
+        udid="${{ steps.simulator.outputs.udid }}"
+        if [[ -n "$udid" ]]; then
+          container="$(xcrun simctl get_app_container "$udid" com.crazyp83.stash4ios data 2>/dev/null || true)"
+          if [[ -n "$container" && -d "$container/Library/Application Support/StashDebug" ]]; then
+            cp -R "$container/Library/Application Support/StashDebug" artifacts/StashDebug
+            if [[ -f artifacts/StashDebug/current.log ]]; then
+              gzip -c artifacts/StashDebug/current.log > artifacts/stash-debug.log.gz
+            fi
+            if [[ -f artifacts/StashDebug/self-test-report.txt ]]; then
+              cp artifacts/StashDebug/self-test-report.txt artifacts/self-test-report.txt
+            fi
           fi
         fi
-        if [[ -d "$RUNNER_TEMP/StashUI.xcresult" ]]; then
-          cp -R "$RUNNER_TEMP/StashUI.xcresult" artifacts/StashUI.xcresult
+        runner_temp="${RUNNER_TEMP:-}"
+        if [[ -n "$runner_temp" && -d "$runner_temp/StashUI.xcresult" ]]; then
+          cp -R "$runner_temp/StashUI.xcresult" artifacts/StashUI.xcresult
         fi
 
     - name: Require a passing self-test report
@@ -316,13 +386,21 @@ jobs:
 
     - name: Stop disposable Stash
       if: always()
-      run: bash scripts/ci-stash-server.sh stop
+      run: |
+        if [[ -z "${STASH_UI_ROOT:-}" ]]; then
+          echo "disposable Stash was not started"
+          exit 0
+        fi
+        bash scripts/ci-stash-server.sh stop
 
   build:
     needs: [swift-tests, logic-tests, ui-tests]
     runs-on: macos-latest
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      HOMEBREW_NO_ANALYTICS: 1
 
     steps:
     - uses: actions/checkout@v4
@@ -331,22 +409,33 @@ jobs:
       id: xcode
       run: echo "version=$(xcodebuild -version | head -1 | tr ' ' '-')" >> "$GITHUB_OUTPUT"
 
-    - name: Restore package and module caches
+    - name: Restore Swift package and module caches
       uses: actions/cache@v4
       with:
         path: |
           ~/Library/Caches/org.swift.swiftpm
-          ~/Library/Caches/Homebrew
           ~/spm-source
           ~/dd-stash/ModuleCache.noindex
-        key: modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+        key: modules-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
         restore-keys: |
-          modules-${{ runner.os }}-${{ steps.xcode.outputs.version }}-
+          modules-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-
+
+    - name: Restore XcodeGen
+      uses: actions/cache@v4
+      with:
+        path: |
+          /opt/homebrew/Cellar/xcodegen
+          /opt/homebrew/opt/xcodegen
+          /opt/homebrew/bin/xcodegen
+          /usr/local/Cellar/xcodegen
+          /usr/local/opt/xcodegen
+          /usr/local/bin/xcodegen
+        key: xcodegen-bin-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}
 
     - name: Install XcodeGen
       id: xcodegen
       run: |
-        brew install xcodegen
+        bash scripts/ci-ensure-xcodegen.sh
         echo "version=$(xcodegen --version | tr -cs 'A-Za-z0-9.' '-')" >> "$GITHUB_OUTPUT"
 
     - name: Restore generated Xcode project
@@ -354,17 +443,22 @@ jobs:
       uses: actions/cache@v4
       with:
         path: StashApp.xcodeproj
-        key: xcodegen-${{ steps.xcodegen.outputs.version }}-${{ hashFiles('project.yml') }}
+        key: xcodegen-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcodegen.outputs.version }}-${{ hashFiles('project.yml', 'Package.resolved') }}
 
     - name: Generate Xcode project
       if: steps.xcodeproj.outputs.cache-hit != 'true'
       run: xcodegen generate
 
+    - name: Pin resolved Swift packages
+      run: |
+        mkdir -p StashApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm
+        cp Package.resolved StashApp.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved
+
     - name: Restore device build intermediates
       uses: actions/cache@v4
       with:
         path: ~/dd-stash/Build
-        key: intermediates-iphoneos-${{ runner.os }}-${{ steps.xcode.outputs.version }}-${{ hashFiles('project.yml', 'Package.swift', 'Package.resolved', 'StashApp/**', 'LogicTests/**', 'UITests/**', 'Tests/**') }}
+        key: intermediates-iphoneos-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.version }}-${{ steps.xcodegen.outputs.version }}-${{ hashFiles('project.yml', 'Package.swift', 'Package.resolved', 'StashApp/**', 'LogicTests/**', 'UITests/**', 'Tests/**') }}
 
     - name: Build and Archive
       run: |

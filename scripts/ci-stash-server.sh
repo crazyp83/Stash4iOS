@@ -148,7 +148,7 @@ for _ in $(seq 1 60); do
     tail -n 80 "$log_file" >&2 || true
     exit 1
   fi
-  sleep 1
+  sleep 0.2
 done
 if [[ "$ready" != 1 ]]; then
   echo "Stash did not answer /healthz" >&2
