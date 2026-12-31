@@ -1356,7 +1356,13 @@ private struct PlayerScreen: View {
                 let itemReady = created.currentItem?.status == .readyToPlay
                 let tracks = itemReady ? try? await created.currentItem?.asset.loadTracks(withMediaType: .video) : nil
                 let loaded = itemReady && tracks != nil
-                let playable = (tracks ?? []).contains { $0.isPlayable }
+                var playable = false
+                for track in tracks ?? [] {
+                    if (try? await track.load(.isPlayable)) == true {
+                        playable = true
+                        break
+                    }
+                }
                 let action = StashHTTPFraming.trackWatchAction(
                     elapsed: Date().timeIntervalSince(began),
                     playing: created.timeControlStatus == .playing,
@@ -1661,18 +1667,7 @@ private struct ResumeBar: View {
     let scene: StashScene
 
     var body: some View {
-        let files = (scene.files ?? []).map {
-            StashHTTPFraming.FilePlayInfo(format: $0.format ?? "", videoCodec: $0.videoCodec ?? "", audioCodec: $0.audioCodec ?? "")
-        }
-        let duration: Double
-        if let index = StashHTTPFraming.preferredPlayFileIndex(files: files),
-           let sceneFiles = scene.files,
-           sceneFiles.indices.contains(index),
-           let value = sceneFiles[index].duration {
-            duration = value
-        } else {
-            duration = scene.files?.compactMap(\.duration).first ?? 0
-        }
+        let duration = resumeDuration(scene)
         let decision = StashHTTPFraming.resumeDecision(resume: scene.resumeTime ?? 0, duration: duration)
         if decision.showsResume, duration > 0 {
             GeometryReader { geo in
@@ -1685,6 +1680,19 @@ private struct ResumeBar: View {
             }
             .frame(height: 3)
         }
+    }
+
+    private func resumeDuration(_ scene: StashScene) -> Double {
+        let files = (scene.files ?? []).map {
+            StashHTTPFraming.FilePlayInfo(format: $0.format ?? "", videoCodec: $0.videoCodec ?? "", audioCodec: $0.audioCodec ?? "")
+        }
+        if let index = StashHTTPFraming.preferredPlayFileIndex(files: files),
+           let sceneFiles = scene.files,
+           sceneFiles.indices.contains(index),
+           let value = sceneFiles[index].duration {
+            return value
+        }
+        return scene.files?.compactMap(\.duration).first ?? 0
     }
 }
 
