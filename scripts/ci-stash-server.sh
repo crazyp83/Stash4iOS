@@ -59,11 +59,11 @@ fi
 case "$(uname -s)" in
   Darwin)
     asset="stash-macos"
-    checksum="0ee88beb87f0988e7c634ac70f42c3abb0e5249c"
+    checksum="e9cbaf47f4b4139f747cad02f1c9415b9f90fd8ec26e7f46286ce6d55cb6bb6a"
     ;;
   Linux)
     asset="stash-linux"
-    checksum="7ceadc978412524de1d2d7cbade1bbbb51c2aeeb"
+    checksum="3cdcedb72142eeade868074e21090c02e97565402725f172b616d1894b3df04f"
     ;;
   *)
     echo "unsupported operating system" >&2
@@ -101,7 +101,7 @@ else
 fi
 if [[ ! -x "$binary" ]] || ! python3 - "$binary" "$checksum" <<'PY'
 import hashlib, sys
-digest = hashlib.sha1(open(sys.argv[1], "rb").read()).hexdigest()
+digest = hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()
 raise SystemExit(0 if digest == sys.argv[2] else 1)
 PY
 then
@@ -109,7 +109,7 @@ then
   chmod +x "$binary"
   python3 - "$binary" "$checksum" <<'PY'
 import hashlib, sys
-digest = hashlib.sha1(open(sys.argv[1], "rb").read()).hexdigest()
+digest = hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest()
 if digest != sys.argv[2]:
     raise SystemExit(f"checksum mismatch for {sys.argv[1]}")
 PY

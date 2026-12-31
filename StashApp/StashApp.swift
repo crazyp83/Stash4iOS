@@ -282,6 +282,7 @@ struct SignInView: View {
         }
         if let found = value(after: "-stashServer") { server = found }
         if let found = value(after: "-stashUser") { username = found }
-        if let found = value(after: "-stashPassword") { password = found }
+        let envPassword = ProcessInfo.processInfo.environment["STASH_UI_PASSWORD"] ?? ""
+        if !envPassword.isEmpty { password = envPassword }
     }
 }

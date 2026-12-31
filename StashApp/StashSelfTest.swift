@@ -574,7 +574,9 @@ final class StashSelfTest: ObservableObject {
             }
             if let error = player.currentItem?.error {
                 logPlayer(player, "error")
-                if StashSettings.usesAPIKey, StashSettings.hasSessionCookie {
+                let status = try? await client.streamAuthStatus(url, includeKey: true)
+                let rejected = status.map(StashHTTPFraming.httpStatusLooksUnauthorized) ?? StashHTTPFraming.failureLooksUnauthorized(error.localizedDescription)
+                if rejected, StashSettings.usesAPIKey, StashSettings.hasSessionCookie {
                     StashDebugLog.shared.log(.debug, "auth", "playback rejected the API key; retrying with the session cookie")
                     let fallback = AVPlayer(playerItem: client.playerItem(for: url, includeKey: false))
                     fallback.play()

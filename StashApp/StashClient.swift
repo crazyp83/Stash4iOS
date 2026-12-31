@@ -522,6 +522,11 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         return status
     }
 
+    /// Stream status for the chosen auth mode. Does not retry with the session cookie.
+    func streamAuthStatus(_ url: URL, includeKey: Bool) async throws -> Int {
+        try await responseStatus(url, includeKey: includeKey)
+    }
+
     private func responseStatus(_ url: URL, includeKey: Bool) async throws -> Int {
         let server = try server()
         let probe = HeaderProbe(server: server, allowUntrusted: StashSettings.trustServerCertificate)
@@ -1020,7 +1025,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         guard current == generation else { return }
         task?.send(.string(text)) { [weak self] error in
             if let error {
-                self?.failSocket(error.localizedDescription, generation: generation)
+                self?.failSocket(StashHTTPFraming.socketFailureReason(error), generation: generation)
             }
         }
     }
@@ -1035,7 +1040,7 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
             guard let self else { return }
             switch result {
             case .failure(let error):
-                self.failSocket(error.localizedDescription, generation: generation)
+                self.failSocket(StashHTTPFraming.socketFailureReason(error), generation: generation)
             case .success(let message):
                 let text: String
                 switch message {
@@ -1168,10 +1173,10 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
             tooLongStreak += 1
             socketLock.unlock()
         } else if StashSettings.usesAPIKey, StashSettings.hasSessionCookie, !socketSessionFallback {
-            socketSessionFallback = true
-            StashDebugLog.shared.log(.debug, "auth", "websocket failed while the API key was in use; retrying with the session cookie")
             task?.cancel(with: .goingAway, reason: nil)
-            reconnectSocketWithoutKey(generation: generation)
+            Task { [weak self] in
+                await self?.fallbackSocketIfKeyRejected(reason: clean, generation: generation)
+            }
             return
         } else {
             socketLock.lock()
@@ -1182,6 +1187,44 @@ final class StashClient: NSObject, URLSessionDelegate, URLSessionWebSocketDelega
         DispatchQueue.main.async { [weak self] in self?.onSocket?("polling: \(clean)") }
         task?.cancel(with: .goingAway, reason: nil)
         scheduleReconnect(reason: clean)
+    }
+
+    /// Cookie fallback is only for a rejected API key. Timeouts and drops reconnect with the same key.
+    private func fallbackSocketIfKeyRejected(reason: String, generation: Int) async {
+        socketLock.lock()
+        let current = socketGeneration
+        let stopped = socketStopped
+        let accepting = socketAccepting
+        socketLock.unlock()
+        guard current == generation, !stopped, accepting else { return }
+
+        var rejected = StashHTTPFraming.failureLooksUnauthorized(reason)
+        if !rejected {
+            do {
+                let info = try await version()
+                rejected = StashSettings.usesAPIKey && !info.usedAPIKey
+            } catch StashAPIError.unauthorized {
+                rejected = true
+            } catch {
+                rejected = false
+            }
+        }
+
+        socketLock.lock()
+        let stillCurrent = socketGeneration == generation && !socketStopped && socketAccepting
+        socketLock.unlock()
+        guard stillCurrent else { return }
+
+        if rejected {
+            socketSessionFallback = true
+            StashDebugLog.shared.log(.debug, "auth", "websocket API key was rejected; retrying with the session cookie")
+            reconnectSocketWithoutKey(generation: generation)
+            return
+        }
+
+        StashDebugLog.shared.add(.error, "websocket \(reason)", isError: true)
+        DispatchQueue.main.async { [weak self] in self?.onSocket?("polling: \(reason)") }
+        scheduleReconnect(reason: reason)
     }
 
     private func scheduleReconnect(reason: String) {

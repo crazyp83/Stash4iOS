@@ -68,9 +68,22 @@ enum StashSettings {
         }
     }
 
+    /// Live cookie check for the saved server. The stored flag is only a fallback when no server URL is set.
     static var hasSessionCookie: Bool {
-        get { UserDefaults.standard.bool(forKey: hasSessionCookieKey) }
+        get {
+            if let server = serverURL.flatMap({ validatedServerURL(from: $0) }) {
+                return liveSessionCookie(for: server)
+            }
+            return UserDefaults.standard.bool(forKey: hasSessionCookieKey)
+        }
         set { UserDefaults.standard.set(newValue, forKey: hasSessionCookieKey) }
+    }
+
+    static func liveSessionCookie(for server: URL) -> Bool {
+        let cookies = HTTPCookieStorage.shared.cookies ?? []
+        return cookies.contains {
+            StashHTTPFraming.isSessionCookie(name: $0.name, domain: $0.domain, server: server)
+        }
     }
 
     /// Off unless someone turns it on. A missing value stays off, so an existing install keeps the normal certificate check.
